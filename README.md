@@ -46,13 +46,15 @@ One Honeycomb event per device per poll, with flattened fields:
 | ------------------------------------------ | -------------------------- |
 | `device.id`                                | `a1b2c3…`                  |
 | `device.label`                             | `Living Room Sensor`       |
+| `device.category`                          | `MotionSensor`             |
 | `device.room` / `device.location`          | `Living Room` / `Home`     |
 | `main.temperatureMeasurement.temperature`  | `21.5`                     |
 | `main.temperatureMeasurement.temperature.unit` | `C`                    |
 | `main.battery.battery`                     | `87`                       |
 | `main.contactSensor.contact`               | `closed`                   |
 
-Fields are named `<component>.<capability>.<attribute>`. The event timestamp is the
+Fields are named `<component>.<capability>.<attribute>`. Bookkeeping
+capabilities that aren't readings (currently `firmwareUpdate`) are left out. The event timestamp is the
 poll time; each attribute's own SmartThings `timestamp` can be kept as a
 `….timestamp` field so you can tell stale readings from fresh ones.
 

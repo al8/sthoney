@@ -8,6 +8,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+# Capabilities that never become event fields: device bookkeeping, not readings.
+EXCLUDED_CAPABILITIES = frozenset({"firmwareUpdate"})
+
 
 def _scalar(value: Any) -> Any:
     """Honeycomb columns are scalars, so store dicts and lists as JSON strings."""
@@ -20,12 +23,14 @@ def flatten_status(status: Mapping[str, Any]) -> dict[str, Any]:
     """Turn `components → capability → attribute` into `<c>.<cap>.<attr>` fields.
 
     Each attribute adds its value, plus `.unit` and `.timestamp` fields when
-    SmartThings provides them. Attributes with no value (null or absent) are
-    left out entirely.
+    SmartThings provides them. Attributes with no value (null or absent), and
+    capabilities in EXCLUDED_CAPABILITIES, are left out entirely.
     """
     fields: dict[str, Any] = {}
     for component, capabilities in (status.get("components") or {}).items():
         for capability, attributes in (capabilities or {}).items():
+            if capability in EXCLUDED_CAPABILITIES:
+                continue
             for attribute, reading in (attributes or {}).items():
                 if not isinstance(reading, Mapping) or reading.get("value") is None:
                     continue
@@ -36,6 +41,23 @@ def flatten_status(status: Mapping[str, Any]) -> dict[str, Any]:
                 if reading.get("timestamp") is not None:
                     fields[f"{key}.timestamp"] = reading["timestamp"]
     return fields
+
+
+def device_category(device: Mapping[str, Any]) -> str | None:
+    """The device's category (Switch, Light, MotionSensor, …).
+
+    Taken from the `main` component (or the first one). A category the user
+    picked in the app wins over the manufacturer's.
+    """
+    components = device.get("components") or []
+    main = next((c for c in components if c.get("id") == "main"), None)
+    if main is None and components:
+        main = components[0]
+    categories = (main or {}).get("categories") or []
+    for category in categories:
+        if category.get("categoryType") == "user" and category.get("name"):
+            return category["name"]
+    return next((c["name"] for c in categories if c.get("name")), None)
 
 
 def device_to_event(
@@ -53,6 +75,8 @@ def device_to_event(
         "device.id": device["deviceId"],
         "device.label": device.get("label") or device.get("name"),
     }
+    if (category := device_category(device)) is not None:
+        event["device.category"] = category
     if (room := rooms.get(device.get("roomId") or "")) is not None:
         event["device.room"] = room
     if (location := locations.get(device.get("locationId") or "")) is not None:

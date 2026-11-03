@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from sthoney.transform import device_to_event, flatten_status
+import pytest
+
+from sthoney.transform import device_category, device_to_event, flatten_status
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -20,6 +22,7 @@ def test_device_to_event_full():
     assert event == {
         "device.id": "6f6a1b2c-0000-4000-8000-000000000001",
         "device.label": "Front Door",
+        "device.category": "MultiFunctionalSensor",
         "device.room": "Hallway",
         "device.location": "Home",
         "main.contactSensor.contact": "closed",
@@ -61,3 +64,52 @@ def test_unknown_room_and_location_are_omitted_and_label_falls_back():
     device = {"deviceId": "d1", "name": "raw-name", "roomId": "nope"}
     event = device_to_event(device, {}, rooms={}, locations={})
     assert event == {"device.id": "d1", "device.label": "raw-name"}
+
+
+@pytest.mark.parametrize(
+    ("components", "expected"),
+    [
+        ([], None),
+        ([{"id": "main"}], None),
+        (
+            [{"id": "main", "categories": [{"name": "Light", "categoryType": "manufacturer"}]}],
+            "Light",
+        ),
+        (
+            [
+                {
+                    "id": "main",
+                    "categories": [
+                        {"name": "Switch", "categoryType": "manufacturer"},
+                        {"name": "Light", "categoryType": "user"},
+                    ],
+                }
+            ],
+            "Light",
+        ),
+        (
+            [
+                {"id": "button1", "categories": [{"name": "Button"}]},
+                {"id": "main", "categories": [{"name": "RemoteController"}]},
+            ],
+            "RemoteController",
+        ),
+        ([{"id": "button1", "categories": [{"name": "Button"}]}], "Button"),
+    ],
+)
+def test_device_category(components, expected):
+    assert device_category({"deviceId": "d", "components": components}) == expected
+
+
+def test_firmware_update_is_excluded_on_every_component():
+    reading = {"value": "16015010", "timestamp": "2025-06-11T06:52:50.621Z"}
+    status = {
+        "components": {
+            "main": {
+                "firmwareUpdate": {"currentVersion": reading, "updateAvailable": {"value": False}},
+                "switch": {"switch": {"value": "on"}},
+            },
+            "button2": {"firmwareUpdate": {"currentVersion": reading}},
+        }
+    }
+    assert flatten_status(status) == {"main.switch.switch": "on"}

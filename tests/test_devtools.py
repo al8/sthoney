@@ -60,7 +60,10 @@ def test_fetch_requires_token(monkeypatch):
 
 def test_transform_writes_events_and_prints_fields(snapshot_file, tmp_path, capsys):
     out = tmp_path / "events.json"
-    assert devtools.main(["transform", "-i", str(snapshot_file), "-o", str(out)]) == 0
+    table = tmp_path / "devices.md"
+    args = ["transform", "-i", str(snapshot_file), "-o", str(out), "--table", str(table)]
+    assert devtools.main(args) == 0
+    assert "| 0s | Front Door | Hallway | MultiFunctionalSensor | 21.5 C |" in table.read_text()
 
     events = json.loads(out.read_text())
     assert len(events) == 1  # the broken device is skipped
@@ -78,7 +81,8 @@ def test_send_dry_run_makes_no_network_calls(snapshot_file, tmp_path, monkeypatc
     monkeypatch.setenv("HONEYCOMB_API_KEY", "secret-key-123")
     events = tmp_path / "events.json"
     requests_out = tmp_path / "requests.json"
-    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events)])
+    table = tmp_path / "devices.md"
+    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events), "--table", str(table)])
     capsys.readouterr()
 
     assert devtools.main(["send", "-i", str(events), "--dry-run", "-o", str(requests_out)]) == 0
@@ -97,6 +101,72 @@ def test_send_dry_run_makes_no_network_calls(snapshot_file, tmp_path, monkeypatc
 def test_send_for_real_requires_key(snapshot_file, tmp_path, monkeypatch):
     monkeypatch.delenv("HONEYCOMB_API_KEY", raising=False)
     events = tmp_path / "events.json"
-    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events)])
+    table = tmp_path / "devices.md"
+    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events), "--table", str(table)])
     with pytest.raises(SystemExit, match="HONEYCOMB_API_KEY"):
         devtools.main(["send", "-i", str(events)])
+
+
+def test_devices_table_groups_and_orders_columns():
+    from datetime import UTC, datetime
+
+    from sthoney.honeycomb import Event
+
+    t = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+    events = [
+        Event(
+            t,
+            {
+                "device.id": "p1",
+                "device.label": "Kettle",
+                "device.category": "SmartPlug",
+                "device.room": "Kitchen",
+                "main.switch.switch": "on",
+                "main.switch.switch.timestamp": "2026-11-03T10:00:00.000Z",
+                "main.powerMeter.power": 1500,
+                "main.powerMeter.power.unit": "W",
+                "main.powerMeter.power.timestamp": "2026-11-03T11:00:00.000Z",
+                "main.ocf.n": "Smart|Plug",
+            },
+        ),
+        Event(t, {"device.id": "x", "device.label": "Mystery"}),
+        Event(
+            t,
+            {
+                "device.id": "l1",
+                "device.label": "Lamp",
+                "device.category": "Light",
+                "main.switch.switch": "off",
+            },
+        ),
+    ]
+    table = devtools.devices_table(events)
+    sections = [line for line in table.splitlines() if line.startswith("## ")]
+    assert sections == ["## (no category) (1)", "## Light (1)", "## SmartPlug (1)"]
+
+    plug = table.split("## SmartPlug (1)")[1]
+    assert "| Last update | Age | Label | Room | Type | Power | Switch | ocf.n |" in plug
+    assert (
+        "| 2026-11-03 11:00:00 | 1h 0m | Kettle | Kitchen | SmartPlug | 1500 W | on "
+        "| Smart\\|Plug |" in plug
+    )
+    # The Light section doesn't get the plug's Power column.
+    light = table.split("## Light (1)")[1].split("##")[0]
+    assert "Power" not in light
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (-5, "0s"),
+        (45, "45s"),
+        (60, "1m"),
+        (3599, "59m"),
+        (3600, "1h 0m"),
+        (3 * 3600 + 5 * 60, "3h 5m"),
+        (86400 * 2 + 3600 * 4, "2d 4h"),
+        (86400 * 172 + 3600 * 5, "172d"),
+    ],
+)
+def test_format_age(seconds, expected):
+    assert devtools.format_age(seconds) == expected

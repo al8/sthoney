@@ -3,5 +3,16 @@
   "name": "multipurpose-sensor",
   "label": "Front Door",
   "locationId": "loc-1",
-  "roomId": "room-1"
+  "roomId": "room-1",
+  "components": [
+    {
+      "id": "main",
+      "categories": [
+        {
+          "name": "MultiFunctionalSensor",
+          "categoryType": "manufacturer"
+        }
+      ]
+    }
+  ]
 }
