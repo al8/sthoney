@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# sthoney devtools output (contains device names and IDs)
+snapshots/
