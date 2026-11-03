@@ -53,10 +53,20 @@ One Honeycomb event per device per poll, with flattened fields:
 | `main.battery.battery`                     | `87`                       |
 | `main.contactSensor.contact`               | `closed`                   |
 
-Fields are named `<component>.<capability>.<attribute>`. Bookkeeping
-capabilities that aren't readings (currently `firmwareUpdate`) are left out. The event timestamp is the
-poll time; each attribute's own SmartThings `timestamp` can be kept as a
+Fields are named `<component>.<capability>.<attribute>`. The event timestamp is
+the poll time; each attribute's own SmartThings `timestamp` is kept as a
 `….timestamp` field so you can tell stale readings from fresh ones.
+
+Only attributes listed in [transform_allowlist.txt](transform_allowlist.txt) are
+sent, with their `.unit` and `.timestamp` fields. The file has one
+`capability.attribute` per line (or `capability.*` for a whole capability), and
+each line applies to every component. The defaults keep readings such as power,
+temperature, switches and sensors, and leave out bookkeeping such as
+`firmwareUpdate`, `ocf` metadata and fixed settings. A `skip-category: <name>`
+line drops every device in that category (for example `skip-category: Hub`);
+skipped devices aren't polled at all. Leftover attributes are
+gathered under a `_FILTERED` field, which the sender always removes, so they
+show up in the devtools output but never reach Honeycomb.
 
 Wide events suit Honeycomb: you can `GROUP BY device.label` and graph any
 attribute without defining metrics up front.
@@ -72,6 +82,7 @@ Set through environment variables:
 | `HONEYCOMB_DATASET`       | Target dataset                                 | `smartthings` |
 | `POLL_INTERVAL_SECONDS`   | Time between polls                             | `60`       |
 | `DEVICE_REFRESH_SECONDS`  | How often to re-read the device and room lists | `900`      |
+| `TRANSFORM_ALLOWLIST`     | Path to the allowlist of attributes to send    | `transform_allowlist.txt` |
 
 **SmartThings auth:** a personal access token from
 <https://account.smartthings.com/tokens> is the quickest way to start. Newer
@@ -113,8 +124,9 @@ rate limited, or every device failed), so it also works from cron.
 ### Testing each stage separately
 
 `sthoney.devtools` runs the three stages one at a time, with a JSON file in
-between that you can inspect or edit. Files go to `snapshots/` by default. That
-folder is git-ignored because the files contain your device names and IDs.
+between that you can inspect or edit. Each file is named after the stage that
+wrote it, and they go to `snapshots/` by default. That folder is git-ignored
+because the files contain your device names and IDs.
 
 **1. Read from SmartThings and save to a file.** Only reads from SmartThings;
 it changes nothing there.
@@ -124,7 +136,7 @@ export SMARTTHINGS_TOKEN=…
 uv run python -m sthoney.devtools fetch
 ```
 
-Writes `snapshots/snapshot.json`: the fetch time, location and room names, and
+Writes `snapshots/fetch.json`: the fetch time, location and room names, and
 each device's record with its raw status. If a device's status call fails, the
 error is saved in that device's entry instead.
 
@@ -134,15 +146,18 @@ error is saved in that device's entry instead.
 uv run python -m sthoney.devtools transform
 ```
 
-Writes `snapshots/events.json` (one event per device) and prints a table of
-every field, how many devices have it, and an example value:
+Reads `snapshots/fetch.json`, applies `transform_allowlist.txt` (or
+`--allowlist <file>`), and writes two files:
 
-```
-field                                        devices  example
-main.battery.battery                               1  87
-main.contactSensor.contact                         1  "closed"
-main.temperatureMeasurement.temperature.unit       1  "C"
-```
+- `snapshots/transform.json`: one event per device, exactly as the sender gets
+  it. Attributes the allowlist leaves out are kept under `_FILTERED` so you can
+  see them.
+- `snapshots/transform.md`: Markdown tables for reading, best viewed in a
+  Markdown preview (Cmd+Shift+V in VS Code).
+  - *Devices*: one section per device category, starting with last update, age
+    since that update, label, room and type, then the readings.
+  - *Fields*: every field, whether it's sent, how many devices have it, and an
+    example value. Use it to decide what to add to the allowlist.
 
 **3. View the Honeycomb calls without sending them.**
 
@@ -150,16 +165,16 @@ main.temperatureMeasurement.temperature.unit       1  "C"
 uv run python -m sthoney.devtools send --dry-run
 ```
 
-Runs the real sender, including batch splitting, but intercepts the HTTP calls.
-For each request it prints the URL, the headers with the API key masked, and
-the JSON body. No Honeycomb key is needed. Add `-o snapshots/requests.json` to
-also save the requests to a file.
+Reads `snapshots/transform.json` and runs the real sender, including batch
+splitting and removing `_FILTERED`, but intercepts the HTTP calls. Prints each
+request's URL and headers (API key masked) and writes the full requests, bodies
+included, to `snapshots/send.json`. No Honeycomb key is needed.
 
 Without `--dry-run`, `send` posts the events to Honeycomb for real, using
 `HONEYCOMB_API_KEY` and `HONEYCOMB_DATASET`.
 
 Each command takes `-i` / `-o` to use other files, for example
-`transform -i old-snapshot.json -o old-events.json`.
+`transform -i old-fetch.json -o old-transform.json --table old-transform.md`.
 
 ## License
 

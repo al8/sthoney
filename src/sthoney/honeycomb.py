@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from sthoney.config import HONEYCOMB_API_URL
+from sthoney.transform import FILTERED_KEY
 
 log = logging.getLogger(__name__)
 
@@ -53,8 +54,10 @@ class SendResult:
 
 def _encode(event: Event) -> str:
     ts = event.time if event.time.tzinfo else event.time.replace(tzinfo=UTC)
+    # Fields the allowlist filtered out are kept for inspection, never sent.
+    data = {k: v for k, v in event.data.items() if k != FILTERED_KEY}
     return json.dumps(
-        {"time": ts.astimezone(UTC).isoformat(), "data": event.data},
+        {"time": ts.astimezone(UTC).isoformat(), "data": data},
         separators=(",", ":"),
         default=str,
     )

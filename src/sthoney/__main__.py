@@ -10,6 +10,7 @@ from sthoney.config import ConfigError, load_config
 from sthoney.honeycomb import HoneycombSender
 from sthoney.poller import Poller
 from sthoney.smartthings import SmartThingsClient
+from sthoney.transform import Allowlist
 
 log = logging.getLogger("sthoney")
 
@@ -33,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         log.error("%s", e)
         return 2
+    try:
+        allowlist = Allowlist.load(config.transform_allowlist)
+    except (OSError, ValueError) as e:
+        log.error("can't load allowlist: %s", e)
+        return 2
 
     with (
         SmartThingsClient(config.smartthings_token) as st,
@@ -43,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
             hc,
             interval=config.poll_interval_seconds,
             device_refresh=config.device_refresh_seconds,
+            allowlist=allowlist,
         )
         if args.once:
             return 0 if poller.run_cycle().ok else 1
@@ -56,10 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
         log.info(
-            "starting: dataset=%s interval=%ss device_refresh=%ss",
+            "starting: dataset=%s interval=%ss device_refresh=%ss allowlist=%s",
             config.honeycomb_dataset,
             config.poll_interval_seconds,
             config.device_refresh_seconds,
+            config.transform_allowlist,
         )
         poller.run_forever(stop)
         log.info("stopped")

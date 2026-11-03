@@ -1,12 +1,12 @@
 """Run each stage of sthoney on its own, with files in between.
 
-    python -m sthoney.devtools fetch      # SmartThings -> snapshot.json
-    python -m sthoney.devtools transform  # snapshot.json -> events.json, devices.md
-                                          # (+ field table on stdout)
-    python -m sthoney.devtools send --dry-run   # events.json -> print the HTTP calls
+    python -m sthoney.devtools fetch            # SmartThings -> fetch.json
+    python -m sthoney.devtools transform        # fetch.json -> transform.json, transform.md
+    python -m sthoney.devtools send --dry-run   # transform.json -> send.json (nothing sent)
 
 Each stage reads the previous stage's file, so you can inspect or hand-edit
-it in between. Output goes to ./snapshots/ by default (git-ignored).
+it in between. Files are named after the stage that wrote them and go to
+./snapshots/ by default (git-ignored).
 """
 
 import argparse
@@ -22,12 +22,14 @@ import httpx
 
 from sthoney.honeycomb import Event, HoneycombSender
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsClient, SmartThingsError
-from sthoney.transform import device_to_event
+from sthoney.transform import FILTERED_KEY, Allowlist, device_to_event
 
 DEFAULT_DIR = Path("snapshots")
-DEFAULT_SNAPSHOT = DEFAULT_DIR / "snapshot.json"
-DEFAULT_EVENTS = DEFAULT_DIR / "events.json"
-DEFAULT_TABLE = DEFAULT_DIR / "devices.md"
+DEFAULT_FETCH = DEFAULT_DIR / "fetch.json"
+DEFAULT_TRANSFORM = DEFAULT_DIR / "transform.json"
+DEFAULT_TRANSFORM_MD = DEFAULT_DIR / "transform.md"
+DEFAULT_SEND = DEFAULT_DIR / "send.json"
+DEFAULT_ALLOWLIST = "transform_allowlist.txt"
 
 
 def _require_env(name: str) -> str:
@@ -93,38 +95,59 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 # -- 2. transform -----------------------------------------------------------
 
 
-def snapshot_to_events(snapshot: dict[str, Any]) -> list[Event]:
+def snapshot_to_events(snapshot: dict[str, Any], allowlist: Allowlist | None) -> list[Event]:
     poll_time = datetime.fromisoformat(snapshot["fetched_at"])
     return [
         Event(
             poll_time,
             device_to_event(
-                entry["device"], entry["status"], snapshot["rooms"], snapshot["locations"]
+                entry["device"],
+                entry["status"],
+                snapshot["rooms"],
+                snapshot["locations"],
+                allowlist,
             ),
         )
         for entry in snapshot["devices"]
-        if entry.get("status") is not None
+        if entry.get("status") is not None and not (allowlist and allowlist.skips(entry["device"]))
     ]
 
 
-def field_table(events: list[Event]) -> str:
-    """One line per field: how many devices have it, and an example value."""
-    counts: Counter[str] = Counter()
-    examples: dict[str, Any] = {}
+def _md(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def fields_table(events: list[Event]) -> str:
+    """Markdown: every field, whether it's sent, how many devices have it, an example."""
+    counts: Counter[tuple[str, bool]] = Counter()
+    examples: dict[tuple[str, bool], Any] = {}
     for event in events:
-        for key, value in event.data.items():
-            counts[key] += 1
-            examples.setdefault(key, value)
-    if not counts:
-        return "(no fields)"
-    width = max(len(k) for k in counts)
-    lines = [f"{'field':<{width}}  devices  example", f"{'-' * width}  -------  -------"]
-    for key in sorted(counts):
-        example = json.dumps(examples[key])
+        sent = {k: v for k, v in event.data.items() if k != FILTERED_KEY}
+        filtered = event.data.get(FILTERED_KEY) or {}
+        for fields, is_sent in ((sent, True), (filtered, False)):
+            for key, value in fields.items():
+                counts[key, is_sent] += 1
+                examples.setdefault((key, is_sent), value)
+
+    sent_count = sum(1 for _, is_sent in counts if is_sent)
+    lines = [
+        "# Fields",
+        "",
+        f"{sent_count} fields sent, {len(counts) - sent_count} filtered out by the allowlist.",
+        "",
+        "| Sent | Field | Devices | Example |",
+        "| --- | --- | --- | --- |",
+    ]
+    # Sent fields first, then filtered; alphabetical within each.
+    for key, is_sent in sorted(counts, key=lambda k: (not k[1], k[0])):
+        example = json.dumps(examples[key, is_sent])
         if len(example) > 60:
             example = example[:57] + "..."
-        lines.append(f"{key:<{width}}  {counts[key]:>7}  {example}")
-    return "\n".join(lines)
+        lines.append(
+            f"| {'yes' if is_sent else 'no'} | {_md(key)} | {counts[key, is_sent]} "
+            f"| {_md(example)} |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 # Columns that come first in the device table, after the fixed ones, when
@@ -150,7 +173,7 @@ def _reading_fields(data: dict[str, Any]) -> list[str]:
     """Attribute value fields: not device.*, and not a `.unit`/`.timestamp` companion."""
     fields = []
     for key in data:
-        if key.startswith("device."):
+        if key.startswith("device.") or key == FILTERED_KEY:
             continue
         base, _, suffix = key.rpartition(".")
         if suffix in ("unit", "timestamp") and base in data:
@@ -166,7 +189,7 @@ def _cell(data: dict[str, Any], key: str) -> str:
     text = json.dumps(value) if isinstance(value, bool) else str(value)
     if (unit := data.get(f"{key}.unit")) is not None:
         text = f"{text} {unit}"
-    return text.replace("|", "\\|").replace("\n", " ")
+    return _md(text)
 
 
 def _last_update(data: dict[str, Any]) -> datetime | None:
@@ -247,17 +270,30 @@ def devices_table(events: list[Event]) -> str:
 
 
 def cmd_transform(args: argparse.Namespace) -> int:
+    try:
+        allowlist = Allowlist.load(args.allowlist)
+    except (OSError, ValueError) as e:
+        sys.exit(f"error: can't load allowlist: {e}")
     snapshot = json.loads(args.input.read_text())
-    events = snapshot_to_events(snapshot)
+    events = snapshot_to_events(snapshot, allowlist)
     _write_json(args.output, [{"time": e.time.isoformat(), "data": e.data} for e in events])
     args.table.parent.mkdir(parents=True, exist_ok=True)
-    args.table.write_text(devices_table(events))
+    args.table.write_text(devices_table(events) + "\n" + fields_table(events))
 
-    skipped = sum(1 for entry in snapshot["devices"] if entry.get("status") is None)
-    print(field_table(events))
+    no_status = sum(1 for entry in snapshot["devices"] if entry.get("status") is None)
+    by_category = [
+        entry["device"].get("label") or entry["device"]["deviceId"]
+        for entry in snapshot["devices"]
+        if allowlist.skips(entry["device"])
+    ]
+    notes = []
+    if by_category:
+        notes.append(f"skipped by category: {', '.join(by_category)}")
+    if no_status:
+        notes.append(f"{no_status} devices skipped: no status")
     print(
-        f"\nwrote {args.output}: {len(events)} events, and {args.table}"
-        + (f" ({skipped} devices skipped: no status)" if skipped else ""),
+        f"wrote {args.output} ({len(events)} events) and {args.table}, "
+        f"using {args.allowlist}" + "".join(f"; {n}" for n in notes),
         file=sys.stderr,
     )
     return 0
@@ -314,14 +350,11 @@ def cmd_send(args: argparse.Namespace) -> int:
         print(f"{call['method']} {call['url']}")
         for name in ("x-honeycomb-team", "content-type", "content-length"):
             print(f"{name}: {call['headers'].get(name)}")
-        print()
-        print(json.dumps(call["body"], indent=2))
-    if args.output:
-        _write_json(args.output, recorded)
+    _write_json(args.output, recorded)
     print(
         f"\ndry run: {len(recorded)} request(s), {result.accepted} events, "
-        f"{result.dropped} dropped before sending; nothing was sent"
-        + (f"; requests saved to {args.output}" if args.output else ""),
+        f"{result.dropped} dropped before sending; nothing was sent. "
+        f"Full requests in {args.output}",
         file=sys.stderr,
     )
     return 0
@@ -339,19 +372,32 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("fetch", help="read SmartThings and save a snapshot")
-    p.add_argument("-o", "--output", type=Path, default=DEFAULT_SNAPSHOT)
+    p.add_argument("-o", "--output", type=Path, default=DEFAULT_FETCH)
     p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("transform", help="turn a snapshot into Honeycomb events")
-    p.add_argument("-i", "--input", type=Path, default=DEFAULT_SNAPSHOT)
-    p.add_argument("-o", "--output", type=Path, default=DEFAULT_EVENTS)
-    p.add_argument("--table", type=Path, default=DEFAULT_TABLE, help="Markdown table of devices")
+    p.add_argument("-i", "--input", type=Path, default=DEFAULT_FETCH)
+    p.add_argument("-o", "--output", type=Path, default=DEFAULT_TRANSFORM)
+    p.add_argument(
+        "--table",
+        type=Path,
+        default=DEFAULT_TRANSFORM_MD,
+        help="Markdown tables of devices and fields",
+    )
+    p.add_argument(
+        "--allowlist",
+        type=Path,
+        default=Path(os.environ.get("TRANSFORM_ALLOWLIST", "").strip() or DEFAULT_ALLOWLIST),
+        help="allowed properties (default: $TRANSFORM_ALLOWLIST or transform_allowlist.txt)",
+    )
     p.set_defaults(func=cmd_transform)
 
     p = sub.add_parser("send", help="send events to Honeycomb (or show the calls with --dry-run)")
-    p.add_argument("-i", "--input", type=Path, default=DEFAULT_EVENTS)
-    p.add_argument("--dry-run", action="store_true", help="print the requests; send nothing")
-    p.add_argument("-o", "--output", type=Path, help="with --dry-run, also save requests as JSON")
+    p.add_argument("-i", "--input", type=Path, default=DEFAULT_TRANSFORM)
+    p.add_argument("--dry-run", action="store_true", help="save the requests; send nothing")
+    p.add_argument(
+        "-o", "--output", type=Path, default=DEFAULT_SEND, help="where --dry-run saves requests"
+    )
     p.set_defaults(func=cmd_send)
 
     args = parser.parse_args(argv)

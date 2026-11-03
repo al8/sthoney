@@ -157,3 +157,14 @@ def test_splits_by_size(sender, monkeypatch):
     assert result.accepted == 4
     for call in route.calls:
         assert len(call.request.content) <= 300
+
+
+@respx.mock
+def test_filtered_fields_are_never_sent(sender):
+    route = respx.post(URL).mock(return_value=ok(1))
+    event = Event(T0, {"device.id": "d1", "_FILTERED": {"main.ocf.n": "Smart Plug"}})
+    sender.send([event])
+    body = route.calls[0].request.content.decode()
+    assert "_FILTERED" not in body
+    assert "Smart Plug" not in body
+    assert json.loads(body)[0]["data"] == {"device.id": "d1"}

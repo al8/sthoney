@@ -15,6 +15,20 @@ def fixture(name: str) -> dict:
 
 
 @pytest.fixture
+def allowlist_file(tmp_path):
+    path = tmp_path / "allow.txt"
+    path.write_text("temperatureMeasurement.temperature\ncontactSensor.contact\n")
+    return path
+
+
+def run_transform(snapshot_file, allowlist_file, tmp_path):
+    out, table = tmp_path / "transform.json", tmp_path / "transform.md"
+    args = ["transform", "-i", str(snapshot_file), "-o", str(out), "--table", str(table)]
+    assert devtools.main([*args, "--allowlist", str(allowlist_file)]) == 0
+    return out, table
+
+
+@pytest.fixture
 def snapshot_file(tmp_path):
     snapshot = {
         "fetched_at": "2026-11-03T12:00:00+00:00",
@@ -43,7 +57,7 @@ def test_fetch_writes_snapshot_with_per_device_errors(tmp_path, monkeypatch):
     respx.get(f"{ST}/devices/d1/status").respond(json={"components": {}})
     respx.get(f"{ST}/devices/d2/status").respond(500)
 
-    out = tmp_path / "snap.json"
+    out = tmp_path / "fetch.json"
     assert devtools.main(["fetch", "-o", str(out)]) == 0
     snapshot = json.loads(out.read_text())
     assert snapshot["locations"] == {"L1": "Home"}
@@ -58,34 +72,48 @@ def test_fetch_requires_token(monkeypatch):
         devtools.main(["fetch"])
 
 
-def test_transform_writes_events_and_prints_fields(snapshot_file, tmp_path, capsys):
-    out = tmp_path / "events.json"
-    table = tmp_path / "devices.md"
-    args = ["transform", "-i", str(snapshot_file), "-o", str(out), "--table", str(table)]
-    assert devtools.main(args) == 0
-    assert "| 0s | Front Door | Hallway | MultiFunctionalSensor | 21.5 C |" in table.read_text()
+def test_transform_writes_events_and_tables(snapshot_file, allowlist_file, tmp_path, capsys):
+    out, table = run_transform(snapshot_file, allowlist_file, tmp_path)
 
     events = json.loads(out.read_text())
     assert len(events) == 1  # the broken device is skipped
     assert events[0]["time"] == "2026-11-03T12:00:00+00:00"
-    assert events[0]["data"]["device.room"] == "Hallway"
+    data = events[0]["data"]
+    assert data["device.room"] == "Hallway"
+    assert data["main.temperatureMeasurement.temperature"] == 21.5
+    assert "main.battery.battery" not in data
+    assert data["_FILTERED"]["main.battery.battery"] == 87
 
-    captured = capsys.readouterr()
-    assert "main.battery.battery " in captured.out
-    assert "1 devices skipped" in captured.err
+    md = table.read_text()
+    assert "| 0s | Front Door | Hallway | MultiFunctionalSensor | 21.5 C |" in md
+    assert "| yes | main.temperatureMeasurement.temperature | 1 | 21.5 |" in md
+    assert "| no | main.battery.battery | 1 | 87 |" in md
+    # Filtered fields don't become device table columns.
+    devices_part = md.split("# Fields")[0]
+    assert "battery" not in devices_part
+    assert "_FILTERED" not in devices_part
+
+    assert "1 devices skipped" in capsys.readouterr().err
+
+
+def test_transform_reports_bad_allowlist(snapshot_file, tmp_path):
+    bad = tmp_path / "bad.txt"
+    bad.write_text("nodot\n")
+    with pytest.raises(SystemExit, match="bad.txt: line 1"):
+        run_transform(snapshot_file, bad, tmp_path)
 
 
 @respx.mock
-def test_send_dry_run_makes_no_network_calls(snapshot_file, tmp_path, monkeypatch, capsys):
+def test_send_dry_run_makes_no_network_calls(
+    snapshot_file, allowlist_file, tmp_path, monkeypatch, capsys
+):
     # respx.mock with no routes: any real HTTP call would raise.
     monkeypatch.setenv("HONEYCOMB_API_KEY", "secret-key-123")
-    events = tmp_path / "events.json"
-    requests_out = tmp_path / "requests.json"
-    table = tmp_path / "devices.md"
-    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events), "--table", str(table)])
+    events, _ = run_transform(snapshot_file, allowlist_file, tmp_path)
+    send_out = tmp_path / "send.json"
     capsys.readouterr()
 
-    assert devtools.main(["send", "-i", str(events), "--dry-run", "-o", str(requests_out)]) == 0
+    assert devtools.main(["send", "-i", str(events), "--dry-run", "-o", str(send_out)]) == 0
 
     captured = capsys.readouterr()
     assert "POST https://api.honeycomb.io/1/batch/smartthings" in captured.out
@@ -93,16 +121,17 @@ def test_send_dry_run_makes_no_network_calls(snapshot_file, tmp_path, monkeypatc
     assert "secret-key-123" not in captured.out
     assert "nothing was sent" in captured.err
 
-    (request,) = json.loads(requests_out.read_text())
+    text = send_out.read_text()
+    (request,) = json.loads(text)
     assert request["body"][0]["data"]["device.label"] == "Front Door"
-    assert "secret-key-123" not in requests_out.read_text()
+    assert "secret-key-123" not in text
+    assert "_FILTERED" not in text
+    assert "battery" not in text
 
 
-def test_send_for_real_requires_key(snapshot_file, tmp_path, monkeypatch):
+def test_send_for_real_requires_key(snapshot_file, allowlist_file, tmp_path, monkeypatch):
     monkeypatch.delenv("HONEYCOMB_API_KEY", raising=False)
-    events = tmp_path / "events.json"
-    table = tmp_path / "devices.md"
-    devtools.main(["transform", "-i", str(snapshot_file), "-o", str(events), "--table", str(table)])
+    events, _ = run_transform(snapshot_file, allowlist_file, tmp_path)
     with pytest.raises(SystemExit, match="HONEYCOMB_API_KEY"):
         devtools.main(["send", "-i", str(events)])
 

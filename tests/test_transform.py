@@ -3,9 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from sthoney.transform import device_category, device_to_event, flatten_status
+from sthoney.transform import (
+    FILTERED_KEY,
+    Allowlist,
+    device_category,
+    device_to_event,
+    flatten_status,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
+REPO_ALLOWLIST = Path(__file__).parent.parent / "transform_allowlist.txt"
 
 
 def load(name: str) -> dict:
@@ -44,20 +51,23 @@ def test_device_to_event_full():
 
 def test_dict_values_become_sorted_json():
     status = {"components": {"main": {"cap": {"attr": {"value": {"b": 1, "a": [2]}}}}}}
-    assert flatten_status(status) == {"main.cap.attr": '{"a":[2],"b":1}'}
+    assert flatten_status(status) == ({"main.cap.attr": '{"a":[2],"b":1}'}, {})
 
 
 def test_falsy_values_are_kept():
     status = {
         "components": {"main": {"switch": {"switch": {"value": False}, "level": {"value": 0}}}}
     }
-    assert flatten_status(status) == {"main.switch.switch": False, "main.switch.level": 0}
+    assert flatten_status(status) == (
+        {"main.switch.switch": False, "main.switch.level": 0},
+        {},
+    )
 
 
 def test_empty_and_malformed_status():
-    assert flatten_status({}) == {}
-    assert flatten_status({"components": None}) == {}
-    assert flatten_status({"components": {"main": {"cap": {"attr": "not-a-dict"}}}}) == {}
+    assert flatten_status({}) == ({}, {})
+    assert flatten_status({"components": None}) == ({}, {})
+    assert flatten_status({"components": {"main": {"cap": {"attr": "not-a-dict"}}}}) == ({}, {})
 
 
 def test_unknown_room_and_location_are_omitted_and_label_falls_back():
@@ -101,15 +111,94 @@ def test_device_category(components, expected):
     assert device_category({"deviceId": "d", "components": components}) == expected
 
 
-def test_firmware_update_is_excluded_on_every_component():
+def test_allowlist_parse():
+    allowlist = Allowlist.parse(
+        [
+            "# comment",
+            "",
+            "switch.switch",
+            "  battery.battery   # trailing comment",
+            "samsungim.hueSyncMode.mode",
+            "ocf.*",
+        ]
+    )
+    assert allowlist.allows("switch", "switch")
+    assert allowlist.allows("battery", "battery")
+    assert allowlist.allows("samsungim.hueSyncMode", "mode")
+    assert allowlist.allows("ocf", "anything")
+    assert not allowlist.allows("switch", "other")
+    assert not allowlist.allows("samsungim", "hueSyncMode.mode")
+
+
+@pytest.mark.parametrize("line", ["switch", ".switch", "switch.", "switch switch.x"])
+def test_allowlist_rejects_bad_lines(line):
+    with pytest.raises(ValueError, match="line 2"):
+        Allowlist.parse(["switch.switch", line])
+
+
+def test_allowlist_load_names_the_file(tmp_path):
+    path = tmp_path / "allow.txt"
+    path.write_text("nodot\n")
+    with pytest.raises(ValueError, match="allow.txt: line 1"):
+        Allowlist.load(path)
+
+
+def test_repo_allowlist_parses_and_covers_basics():
+    allowlist = Allowlist.load(REPO_ALLOWLIST)
+    assert allowlist.allows("temperatureMeasurement", "temperature")
+    assert allowlist.allows("powerMeter", "power")
+    assert not allowlist.allows("firmwareUpdate", "currentVersion")
+    assert not allowlist.allows("ocf", "n")
+    assert "Hub" in allowlist.skip_categories
+
+
+def test_filtered_attributes_go_under_filtered_key_on_every_component():
     reading = {"value": "16015010", "timestamp": "2025-06-11T06:52:50.621Z"}
     status = {
         "components": {
             "main": {
-                "firmwareUpdate": {"currentVersion": reading, "updateAvailable": {"value": False}},
+                "firmwareUpdate": {"currentVersion": reading},
                 "switch": {"switch": {"value": "on"}},
+                "battery": {"battery": {"value": 87, "unit": "%"}},
             },
             "button2": {"firmwareUpdate": {"currentVersion": reading}},
         }
     }
-    assert flatten_status(status) == {"main.switch.switch": "on"}
+    allowlist = Allowlist.parse(["switch.switch", "battery.battery"])
+    event = device_to_event({"deviceId": "d1"}, status, {}, {}, allowlist)
+    assert event == {
+        "device.id": "d1",
+        "device.label": None,
+        "main.switch.switch": "on",
+        "main.battery.battery": 87,
+        "main.battery.battery.unit": "%",
+        FILTERED_KEY: {
+            "main.firmwareUpdate.currentVersion": "16015010",
+            "main.firmwareUpdate.currentVersion.timestamp": "2025-06-11T06:52:50.621Z",
+            "button2.firmwareUpdate.currentVersion": "16015010",
+            "button2.firmwareUpdate.currentVersion.timestamp": "2025-06-11T06:52:50.621Z",
+        },
+    }
+
+
+def test_no_filtered_key_when_nothing_is_filtered():
+    status = {"components": {"main": {"switch": {"switch": {"value": "on"}}}}}
+    event = device_to_event({"deviceId": "d1"}, status, {}, {}, Allowlist.parse(["switch.*"]))
+    assert FILTERED_KEY not in event
+
+
+def test_skip_category():
+    allowlist = Allowlist.parse(["switch.switch", "skip-category: Hub", "skip-category:Bridges"])
+    hub = {"deviceId": "h", "components": [{"id": "main", "categories": [{"name": "Hub"}]}]}
+    bridge = {"deviceId": "b", "components": [{"id": "main", "categories": [{"name": "Bridges"}]}]}
+    light = {"deviceId": "l", "components": [{"id": "main", "categories": [{"name": "Light"}]}]}
+    assert allowlist.skips(hub)
+    assert allowlist.skips(bridge)
+    assert not allowlist.skips(light)
+    assert not allowlist.skips({"deviceId": "none"})
+    assert allowlist.allows("switch", "switch")
+
+
+def test_skip_category_needs_a_name():
+    with pytest.raises(ValueError, match="line 1: skip-category needs"):
+        Allowlist.parse(["skip-category:   "])

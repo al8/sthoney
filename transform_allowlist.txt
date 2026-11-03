@@ -1,0 +1,61 @@
+# Properties sthoney sends to Honeycomb.
+#
+# One `capability.attribute` per line; it matches that attribute on every
+# component (main, button2, …). `capability.*` allows every attribute of a
+# capability. Lines starting with # are comments.
+#
+# Allowed attributes are sent with their `.unit` and `.timestamp` fields.
+# Everything else is kept under `_FILTERED` in transform.json, so you can see
+# what was left out, but is never sent. `device.*` fields are always sent.
+
+# --- Power and energy ---
+powerMeter.power
+# energyMeter.energy
+# voltageMeasurement.voltage
+
+# --- Environment ---
+temperatureMeasurement.temperature
+relativeHumidityMeasurement.humidity
+# illuminanceMeasurement.illuminance
+
+# --- Switches and lights ---
+switch.switch
+# switchLevel.level
+# colorTemperature.colorTemperature
+# colorControl.hue
+# colorControl.saturation
+
+# --- Sensors ---
+motionSensor.motion
+contactSensor.contact
+# accelerationSensor.acceleration
+presenceSensor.presence
+waterSensor.water
+smokeDetector.smoke
+carbonMonoxideDetector.carbonMonoxide
+
+# --- Buttons ---
+# Polling only sees the last press; its .timestamp says when it happened.
+# button.button
+
+# --- Device health ---
+battery.battery
+# healthCheck.DeviceWatch-DeviceStatus
+
+# --- Filtered on purpose (remove the # to send) ---
+# colorControl.color                        # stale on your lights; hue/saturation are live
+# threeAxis.threeAxis                       # a JSON string like "[41,1018,11]", can't be graphed
+# button.supportedButtonValues              # fixed settings, never change
+# button.numberOfButtons
+# switchLevel.levelRange
+# colorTemperature.colorTemperatureRange
+# healthCheck.DeviceWatch-Enroll
+# healthCheck.checkInterval
+# firmwareUpdate.*                          # firmware bookkeeping
+# ocf.*                                     # fixed device metadata (model, vendor IDs)
+# samsungim.hueSyncMode.mode                # vendor-specific mode
+
+# --- Devices to skip entirely ---
+# `skip-category: <name>` drops every device in that category (the section
+# names in transform.md). Skipped devices aren't polled or sent.
+skip-category: Hub

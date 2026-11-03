@@ -19,6 +19,7 @@ class Config:
     honeycomb_dataset: str = "smartthings"
     poll_interval_seconds: int = 60
     device_refresh_seconds: int = 900
+    transform_allowlist: str = "transform_allowlist.txt"
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -49,4 +50,5 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         honeycomb_dataset=env.get("HONEYCOMB_DATASET", "").strip() or "smartthings",
         poll_interval_seconds=_positive_int(env, "POLL_INTERVAL_SECONDS", 60),
         device_refresh_seconds=_positive_int(env, "DEVICE_REFRESH_SECONDS", 900),
+        transform_allowlist=env.get("TRANSFORM_ALLOWLIST", "").strip() or "transform_allowlist.txt",
     )

@@ -6,6 +6,7 @@ import pytest
 from sthoney.honeycomb import SendResult
 from sthoney.poller import DEFAULT_RATE_LIMIT_PAUSE, Poller
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsError
+from sthoney.transform import FILTERED_KEY, Allowlist
 
 T0 = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 
@@ -288,3 +289,47 @@ def test_events_keep_device_order(concurrency):
     hc = FakeHoneycomb()
     make(st, hc, concurrency=concurrency).run_cycle()
     assert [e.data["device.id"] for e in hc.batches[0]] == [f"d{i}" for i in range(10)]
+
+
+def test_poller_applies_allowlist():
+    status = {
+        "components": {
+            "main": {"switch": {"switch": {"value": "on"}}, "ocf": {"n": {"value": "Plug"}}}
+        }
+    }
+    st = FakeSmartThings([device(1)], {"d1": status})
+    hc = FakeHoneycomb()
+    poller = Poller(
+        st,
+        hc,
+        interval=60,
+        device_refresh=900,
+        concurrency=1,
+        allowlist=Allowlist.parse(["switch.switch"]),
+        clock=FakeClock(),
+        now=lambda: T0,
+    )
+    poller.run_cycle()
+    data = hc.batches[0][0].data
+    assert data["main.switch.switch"] == "on"
+    assert data[FILTERED_KEY] == {"main.ocf.n": "Plug"}
+
+
+def test_poller_skips_devices_by_category():
+    hub = device(1, components=[{"id": "main", "categories": [{"name": "Hub"}]}])
+    st = FakeSmartThings([hub, device(2)])
+    hc = FakeHoneycomb()
+    poller = Poller(
+        st,
+        hc,
+        interval=60,
+        device_refresh=900,
+        concurrency=1,
+        allowlist=Allowlist.parse(["skip-category: Hub"]),
+        clock=FakeClock(),
+        now=lambda: T0,
+    )
+    result = poller.run_cycle()
+    assert st.status_calls == ["d2"]  # the hub's status is never fetched
+    assert result.devices == 1
+    assert [e.data["device.id"] for e in hc.batches[0]] == ["d2"]
