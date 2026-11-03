@@ -18,6 +18,7 @@ class Config:
     honeycomb_api_key: str = field(repr=False)
     honeycomb_dataset: str = "smartthings"
     poll_interval_seconds: int = 60
+    device_refresh_seconds: int = 900
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -47,4 +48,5 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         honeycomb_api_key=env["HONEYCOMB_API_KEY"].strip(),
         honeycomb_dataset=env.get("HONEYCOMB_DATASET", "").strip() or "smartthings",
         poll_interval_seconds=_positive_int(env, "POLL_INTERVAL_SECONDS", 60),
+        device_refresh_seconds=_positive_int(env, "DEVICE_REFRESH_SECONDS", 900),
     )

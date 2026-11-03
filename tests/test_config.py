@@ -11,12 +11,21 @@ def test_defaults():
     assert config.honeycomb_api_key == "hc-key"
     assert config.honeycomb_dataset == "smartthings"
     assert config.poll_interval_seconds == 60
+    assert config.device_refresh_seconds == 900
 
 
 def test_overrides():
-    config = load_config({**REQUIRED, "HONEYCOMB_DATASET": "home", "POLL_INTERVAL_SECONDS": "30"})
+    config = load_config(
+        {
+            **REQUIRED,
+            "HONEYCOMB_DATASET": "home",
+            "POLL_INTERVAL_SECONDS": "30",
+            "DEVICE_REFRESH_SECONDS": "300",
+        }
+    )
     assert config.honeycomb_dataset == "home"
     assert config.poll_interval_seconds == 30
+    assert config.device_refresh_seconds == 300
 
 
 def test_missing_required_names_every_missing_variable():

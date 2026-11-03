@@ -1,17 +1,68 @@
-"""Entry point: python -m sthoney."""
+"""Entry point: python -m sthoney [--once]."""
 
+import argparse
+import logging
+import signal
 import sys
+import threading
 
 from sthoney.config import ConfigError, load_config
+from sthoney.honeycomb import HoneycombSender
+from sthoney.poller import Poller
+from sthoney.smartthings import SmartThingsClient
+
+log = logging.getLogger("sthoney")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sthoney", description=__doc__)
+    parser.add_argument("--once", action="store_true", help="run one cycle and exit (for cron)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    # httpx logs every request at INFO; that's too noisy at one call per device.
+    logging.getLogger("httpx").setLevel(logging.DEBUG if args.verbose else logging.WARNING)
+
     try:
-        load_config()
+        config = load_config()
     except ConfigError as e:
-        print(f"sthoney: {e}", file=sys.stderr)
+        log.error("%s", e)
         return 2
-    print("sthoney: config OK (poller not implemented yet)")
+
+    with (
+        SmartThingsClient(config.smartthings_token) as st,
+        HoneycombSender(config.honeycomb_api_key, config.honeycomb_dataset) as hc,
+    ):
+        poller = Poller(
+            st,
+            hc,
+            interval=config.poll_interval_seconds,
+            device_refresh=config.device_refresh_seconds,
+        )
+        if args.once:
+            return 0 if poller.run_cycle().ok else 1
+
+        stop = threading.Event()
+
+        def request_stop(signum: int, _frame: object) -> None:
+            log.info("received %s; stopping after this cycle", signal.Signals(signum).name)
+            stop.set()
+
+        signal.signal(signal.SIGTERM, request_stop)
+        signal.signal(signal.SIGINT, request_stop)
+        log.info(
+            "starting: dataset=%s interval=%ss device_refresh=%ss",
+            config.honeycomb_dataset,
+            config.poll_interval_seconds,
+            config.device_refresh_seconds,
+        )
+        poller.run_forever(stop)
+        log.info("stopped")
     return 0
 
 
