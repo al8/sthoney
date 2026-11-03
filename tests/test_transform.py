@@ -150,6 +150,7 @@ def test_repo_allowlist_parses_and_covers_basics():
     assert not allowlist.allows("firmwareUpdate", "currentVersion")
     assert not allowlist.allows("ocf", "n")
     assert "Hub" in allowlist.skip_categories
+    assert allowlist.max_age is not None
 
 
 def test_filtered_attributes_go_under_filtered_key_on_every_component():
@@ -202,3 +203,59 @@ def test_skip_category():
 def test_skip_category_needs_a_name():
     with pytest.raises(ValueError, match="line 1: skip-category needs"):
         Allowlist.parse(["skip-category:   "])
+
+
+def test_max_age_days_filters_old_readings():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+    status = {
+        "components": {
+            "main": {
+                "battery": {"battery": {"value": 1, "timestamp": "2023-01-01T00:00:00.000Z"}},
+                "switch": {"switch": {"value": "on", "timestamp": "2026-11-06T12:00:00.000Z"}},
+                "powerMeter": {"power": {"value": 5}},  # no timestamp: filtered
+            }
+        }
+    }
+    allowlist = Allowlist.parse(
+        ["battery.battery", "switch.switch", "powerMeter.power", "max-age-days: 5"]
+    )
+    allowed, filtered = flatten_status(status, allowlist, now)
+    assert allowed == {
+        "main.switch.switch": "on",
+        "main.switch.switch.timestamp": "2026-11-06T12:00:00.000Z",
+    }
+    assert filtered == {
+        "main.battery.battery": 1,
+        "main.battery.battery.timestamp": "2023-01-01T00:00:00.000Z",
+        "main.powerMeter.power": 5,
+    }
+
+
+def test_missing_timestamps_kept_without_max_age():
+    status = {"components": {"main": {"powerMeter": {"power": {"value": 5}}}}}
+    allowed, filtered = flatten_status(status, Allowlist.parse(["powerMeter.power"]), None)
+    assert allowed == {"main.powerMeter.power": 5}
+    assert filtered == {}
+
+
+def test_max_age_boundary_and_bad_timestamps():
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 11, 10, tzinfo=UTC)
+    allowlist = Allowlist.parse(["max-age-days: 5"])
+    assert not allowlist.too_old("2026-11-05T00:00:00Z", now)  # exactly 5 days
+    assert allowlist.too_old("2026-11-04T23:59:59Z", now)
+    assert allowlist.too_old("not a time", now)
+    assert allowlist.too_old(None, now)
+    assert not allowlist.too_old("2020-01-01T00:00:00Z", None)  # no poll time given
+    assert not Allowlist.parse([]).too_old(None, now)  # no max-age-days set
+    assert Allowlist.parse(["max-age-days: 0.5"]).max_age == timedelta(hours=12)
+    assert Allowlist.parse([]).max_age is None
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "five"])
+def test_max_age_days_needs_positive_number(value):
+    with pytest.raises(ValueError, match="line 1: max-age-days needs a positive number"):
+        Allowlist.parse([f"max-age-days: {value}"])

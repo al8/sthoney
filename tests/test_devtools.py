@@ -171,7 +171,8 @@ def test_devices_table_groups_and_orders_columns():
     ]
     table = devtools.devices_table(events)
     sections = [line for line in table.splitlines() if line.startswith("## ")]
-    assert sections == ["## (no category) (1)", "## Light (1)", "## SmartPlug (1)"]
+    # "Mystery" has no readings, so it's listed under Not sent, not as a category.
+    assert sections == ["## Light (1)", "## SmartPlug (1)", "## Not sent (1)"]
 
     plug = table.split("## SmartPlug (1)")[1]
     assert "| Last update | Age | Label | Room | Type | Power | Switch | ocf.n |" in plug
@@ -199,3 +200,31 @@ def test_devices_table_groups_and_orders_columns():
 )
 def test_format_age(seconds, expected):
     assert devtools.format_age(seconds) == expected
+
+
+def test_devices_table_lists_devices_with_no_readings_separately():
+    from datetime import UTC, datetime
+
+    from sthoney.honeycomb import Event
+
+    t = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+    events = [
+        Event(t, {"device.id": "a", "device.label": "Lamp", "main.switch.switch": "on"}),
+        Event(
+            t,
+            {
+                "device.id": "b",
+                "device.label": "Fridge Button",
+                "device.category": "Button",
+                "_FILTERED": {
+                    "main.battery.battery": 5,
+                    "main.battery.battery.timestamp": "2026-11-01T12:00:00Z",
+                },
+            },
+        ),
+    ]
+    table = devtools.devices_table(events)
+    assert "1 devices sent, 1 not sent" in table
+    main, not_sent = table.split("## Not sent (1)")
+    assert "Fridge Button" not in main
+    assert "| Fridge Button |  | Button | 2026-11-01 12:00:00 | 2d 0h | 1 |" in not_sent

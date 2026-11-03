@@ -7,6 +7,7 @@ room/location names, and this module only reshapes them.
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,20 +16,31 @@ from typing import Any
 FILTERED_KEY = "_FILTERED"
 
 
+def has_readings(data: Mapping[str, Any]) -> bool:
+    """True if the event has anything besides `device.*` fields and FILTERED_KEY.
+
+    Events without readings aren't worth sending; the sender skips them.
+    """
+    return any(not k.startswith("device.") and k != FILTERED_KEY for k in data)
+
+
 @dataclass(frozen=True)
 class Allowlist:
-    """Which `capability.attribute` pairs become event fields, and which
-    devices are skipped entirely (`skip-category: <name>` lines)."""
+    """Which `capability.attribute` pairs become event fields, which devices
+    are skipped entirely (`skip-category: <name>` lines), and how old a
+    reading may be before it's held back (`max-age-days: <n>`)."""
 
     attributes: frozenset[tuple[str, str]]
     capabilities: frozenset[str]  # from `capability.*` lines
     skip_categories: frozenset[str] = field(default_factory=frozenset)
+    max_age: timedelta | None = None
 
     @classmethod
     def parse(cls, lines: Iterable[str]) -> "Allowlist":
         attributes: set[tuple[str, str]] = set()
         capabilities: set[str] = set()
         skip_categories: set[str] = set()
+        max_age: timedelta | None = None
         for number, raw in enumerate(lines, 1):
             line = raw.split("#", 1)[0].strip()
             if not line:
@@ -39,6 +51,18 @@ class Allowlist:
                     raise ValueError(f"line {number}: skip-category needs a category name")
                 skip_categories.add(value.strip())
                 continue
+            if colon and directive.strip() == "max-age-days":
+                try:
+                    days = float(value)
+                except ValueError:
+                    days = 0
+                if days <= 0:
+                    raise ValueError(
+                        f"line {number}: max-age-days needs a positive number, "
+                        f"got {value.strip()!r}"
+                    )
+                max_age = timedelta(days=days)
+                continue
             # Capabilities can contain dots (samsungim.hueSyncMode); attributes can't.
             capability, dot, attribute = line.rpartition(".")
             if not dot or not capability or not attribute or " " in line:
@@ -47,7 +71,9 @@ class Allowlist:
                 capabilities.add(capability)
             else:
                 attributes.add((capability, attribute))
-        return cls(frozenset(attributes), frozenset(capabilities), frozenset(skip_categories))
+        return cls(
+            frozenset(attributes), frozenset(capabilities), frozenset(skip_categories), max_age
+        )
 
     @classmethod
     def load(cls, path: str | Path) -> "Allowlist":
@@ -59,6 +85,21 @@ class Allowlist:
 
     def allows(self, capability: str, attribute: str) -> bool:
         return capability in self.capabilities or (capability, attribute) in self.attributes
+
+    def too_old(self, timestamp: Any, now: datetime | None) -> bool:
+        """True if a reading's SmartThings timestamp is older than max-age-days.
+
+        With max-age-days set, a reading with no timestamp (or one that can't
+        be parsed) counts as too old: there's no way to tell it's fresh.
+        """
+        if self.max_age is None or now is None:
+            return False
+        if not isinstance(timestamp, str):
+            return True
+        try:
+            return now - datetime.fromisoformat(timestamp) > self.max_age
+        except (ValueError, TypeError):
+            return True
 
     def skips(self, device: Mapping[str, Any]) -> bool:
         """True if the device's category is listed with `skip-category:`."""
@@ -73,7 +114,9 @@ def _scalar(value: Any) -> Any:
 
 
 def flatten_status(
-    status: Mapping[str, Any], allowlist: Allowlist | None = None
+    status: Mapping[str, Any],
+    allowlist: Allowlist | None = None,
+    now: datetime | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Turn `components → capability → attribute` into `<c>.<cap>.<attr>` fields.
 
@@ -81,7 +124,10 @@ def flatten_status(
     SmartThings provides them. Attributes with no value (null or absent) are
     left out entirely.
 
-    Returns (allowed, filtered). With no allowlist, everything is allowed.
+    Returns (allowed, filtered). An attribute is filtered if the allowlist
+    doesn't list it, or if max-age-days is set and its timestamp is missing or
+    more than that many days before `now` (the poll time). With no allowlist,
+    everything is allowed.
     """
     allowed: dict[str, Any] = {}
     filtered: dict[str, Any] = {}
@@ -90,7 +136,10 @@ def flatten_status(
             for attribute, reading in (attributes or {}).items():
                 if not isinstance(reading, Mapping) or reading.get("value") is None:
                     continue
-                keep = allowlist is None or allowlist.allows(capability, attribute)
+                keep = allowlist is None or (
+                    allowlist.allows(capability, attribute)
+                    and not allowlist.too_old(reading.get("timestamp"), now)
+                )
                 fields = allowed if keep else filtered
                 key = f"{component}.{capability}.{attribute}"
                 fields[key] = _scalar(reading["value"])
@@ -124,12 +173,14 @@ def device_to_event(
     rooms: Mapping[str, str],
     locations: Mapping[str, str],
     allowlist: Allowlist | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Build the event's data fields for one device.
 
     `rooms` and `locations` map SmartThings IDs to display names. An unknown
     room or location ID (or a device with none) leaves that field out.
-    Attributes the allowlist doesn't allow go under FILTERED_KEY.
+    Attributes the allowlist doesn't allow, or that are older than its
+    max-age-days at `now` (the poll time), go under FILTERED_KEY.
     """
     event: dict[str, Any] = {
         "device.id": device["deviceId"],
@@ -141,7 +192,7 @@ def device_to_event(
         event["device.room"] = room
     if (location := locations.get(device.get("locationId") or "")) is not None:
         event["device.location"] = location
-    allowed, filtered = flatten_status(status, allowlist)
+    allowed, filtered = flatten_status(status, allowlist, now)
     event.update(allowed)
     if filtered:
         event[FILTERED_KEY] = filtered

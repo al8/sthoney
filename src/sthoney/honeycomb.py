@@ -17,7 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from sthoney.config import HONEYCOMB_API_URL
-from sthoney.transform import FILTERED_KEY
+from sthoney.transform import FILTERED_KEY, has_readings
 
 log = logging.getLogger(__name__)
 
@@ -42,12 +42,14 @@ class SendResult:
     accepted: int = 0
     rejected: int = 0  # Honeycomb refused these individual events (bad data)
     dropped: int = 0  # never delivered: too big, or the request kept failing
+    empty: int = 0  # not sent: no readings left after filtering
     errors: list[str] = field(default_factory=list)
 
     def __iadd__(self, other: "SendResult") -> "SendResult":
         self.accepted += other.accepted
         self.rejected += other.rejected
         self.dropped += other.dropped
+        self.empty += other.empty
         self.errors.extend(other.errors)
         return self
 
@@ -108,6 +110,9 @@ class HoneycombSender:
         result = SendResult()
         encoded: list[str] = []
         for event in events:
+            if not has_readings(event.data):
+                result.empty += 1
+                continue
             item = _encode(event)
             if len(item.encode()) > MAX_EVENT_BYTES:
                 result.dropped += 1

@@ -64,7 +64,10 @@ each line applies to every component. The defaults keep readings such as power,
 temperature, switches and sensors, and leave out bookkeeping such as
 `firmwareUpdate`, `ocf` metadata and fixed settings. A `skip-category: <name>`
 line drops every device in that category (for example `skip-category: Hub`);
-skipped devices aren't polled at all. Leftover attributes are
+skipped devices aren't polled at all. A `max-age-days: <n>` line holds back any
+reading whose SmartThings timestamp is more than n days older than the poll, or
+that has no timestamp, so dead devices don't keep reporting their last value.
+A device left with no readings at all isn't sent. Leftover attributes are
 gathered under a `_FILTERED` field, which the sender always removes, so they
 show up in the devtools output but never reach Honeycomb.
 

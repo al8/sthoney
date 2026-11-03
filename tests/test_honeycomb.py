@@ -50,7 +50,7 @@ def test_times_are_sent_in_utc(sender):
     route = respx.post(URL).mock(return_value=ok(2))
     local = datetime(2026, 11, 3, 7, 0, tzinfo=timezone(timedelta(hours=-5)))
     naive = datetime(2026, 11, 3, 12, 0)
-    sender.send([Event(local, {}), Event(naive, {})])
+    sender.send([Event(local, {"v": 1}), Event(naive, {"v": 2})])
     times = [e["time"] for e in json.loads(route.calls[0].request.content)]
     assert times == ["2026-11-03T12:00:00+00:00"] * 2
 
@@ -162,9 +162,30 @@ def test_splits_by_size(sender, monkeypatch):
 @respx.mock
 def test_filtered_fields_are_never_sent(sender):
     route = respx.post(URL).mock(return_value=ok(1))
-    event = Event(T0, {"device.id": "d1", "_FILTERED": {"main.ocf.n": "Smart Plug"}})
+    event = Event(T0, {"device.id": "d1", "v": 1, "_FILTERED": {"main.ocf.n": "Smart Plug"}})
     sender.send([event])
     body = route.calls[0].request.content.decode()
     assert "_FILTERED" not in body
     assert "Smart Plug" not in body
-    assert json.loads(body)[0]["data"] == {"device.id": "d1"}
+    assert json.loads(body)[0]["data"] == {"device.id": "d1", "v": 1}
+
+
+@respx.mock
+def test_events_without_readings_are_skipped(sender):
+    route = respx.post(URL).mock(return_value=ok(1))
+    events = [
+        Event(T0, {"device.id": "empty", "device.label": "Hub", "_FILTERED": {"main.x.y": 1}}),
+        Event(T0, {"device.id": "d1", "main.switch.switch": "on"}),
+    ]
+    result = sender.send(events)
+    assert (result.accepted, result.empty) == (1, 1)
+    (sent,) = json.loads(route.calls[0].request.content)
+    assert sent["data"]["device.id"] == "d1"
+
+
+@respx.mock
+def test_all_empty_makes_no_request(sender):
+    route = respx.post(URL)
+    result = sender.send([Event(T0, {"device.id": "empty"})])
+    assert result.empty == 1
+    assert not route.called

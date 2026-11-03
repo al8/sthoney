@@ -59,6 +59,7 @@ class CycleResult:
             f"cycle: devices={self.devices} polled={self.polled} failed={self.failed} "
             f"skipped={self.skipped} sent={self.sent.accepted} "
             f"rejected={self.sent.rejected} dropped={self.sent.dropped} "
+            f"empty={self.sent.empty} "
             f"duration={self.duration:.1f}s" + (f" [{' '.join(flags)}]" if flags else "")
         )
 
@@ -186,7 +187,7 @@ class Poller:
                     continue
                 result.polled += 1
                 data = device_to_event(
-                    device, status, self._rooms, self._locations, self._allowlist
+                    device, status, self._rooms, self._locations, self._allowlist, poll_time
                 )
                 events.append(Event(poll_time, data))
 

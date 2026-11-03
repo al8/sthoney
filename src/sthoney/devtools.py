@@ -22,7 +22,7 @@ import httpx
 
 from sthoney.honeycomb import Event, HoneycombSender
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsClient, SmartThingsError
-from sthoney.transform import FILTERED_KEY, Allowlist, device_to_event
+from sthoney.transform import FILTERED_KEY, Allowlist, device_to_event, has_readings
 
 DEFAULT_DIR = Path("snapshots")
 DEFAULT_FETCH = DEFAULT_DIR / "fetch.json"
@@ -106,6 +106,7 @@ def snapshot_to_events(snapshot: dict[str, Any], allowlist: Allowlist | None) ->
                 snapshot["rooms"],
                 snapshot["locations"],
                 allowlist,
+                poll_time,
             ),
         )
         for entry in snapshot["devices"]
@@ -220,18 +221,25 @@ def format_age(seconds: float) -> str:
 
 
 def devices_table(events: list[Event]) -> str:
-    """A Markdown table of the events, one section per device category."""
+    """A Markdown table of the events, one section per device category.
+
+    Events with no readings left (which the sender skips) are listed
+    separately at the end.
+    """
+    sent = [e for e in events if has_readings(e.data)]
+    not_sent = [e for e in events if not has_readings(e.data)]
     groups: dict[str, list[Event]] = {}
-    for event in events:
+    for event in sent:
         groups.setdefault(event.data.get("device.category") or "(no category)", []).append(event)
 
     poll_times = sorted({e.time.isoformat() for e in events})
     lines = [
         "# Devices",
         "",
-        f"{len(events)} devices, polled at {', '.join(poll_times) or 'n/a'}. "
+        f"{len(sent)} devices sent, {len(not_sent)} not sent (no readings left), "
+        f"polled at {', '.join(poll_times) or 'n/a'}. "
         "*Last update* is the newest SmartThings timestamp on any of the device's "
-        "attributes (UTC); *Age* is how long before the poll that was.",
+        "sent attributes (UTC); *Age* is how long before the poll that was.",
     ]
     for category in sorted(groups):
         rows = sorted(
@@ -266,6 +274,40 @@ def devices_table(events: list[Event]) -> str:
                 *(_cell(d, key) for _, key in columns),
             ]
             lines.append("| " + " | ".join(cells) + " |")
+
+    if not_sent:
+        lines += [
+            "",
+            f"## Not sent ({len(not_sent)})",
+            "",
+            "Every reading was filtered (not on the allowlist, older than max-age-days, "
+            "or no timestamp). See `_FILTERED` in transform.json for the values.",
+            "",
+            "| Label | Room | Type | Newest filtered reading | Age | Filtered fields |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for event in sorted(
+            not_sent,
+            key=lambda e: (e.data.get("device.category") or "", e.data.get("device.label") or ""),
+        ):
+            d = event.data
+            filtered = d.get(FILTERED_KEY) or {}
+            newest = _last_update(filtered)
+            values = [k for k in filtered if not k.endswith((".unit", ".timestamp"))]
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        _cell(d, "device.label"),
+                        _cell(d, "device.room"),
+                        _cell(d, "device.category"),
+                        newest.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S") if newest else "",
+                        format_age((event.time - newest).total_seconds()) if newest else "",
+                        str(len(values)),
+                    ]
+                )
+                + " |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -353,6 +395,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     _write_json(args.output, recorded)
     print(
         f"\ndry run: {len(recorded)} request(s), {result.accepted} events, "
+        f"{result.empty} skipped (no readings), "
         f"{result.dropped} dropped before sending; nothing was sent. "
         f"Full requests in {args.output}",
         file=sys.stderr,

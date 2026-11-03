@@ -333,3 +333,31 @@ def test_poller_skips_devices_by_category():
     assert st.status_calls == ["d2"]  # the hub's status is never fetched
     assert result.devices == 1
     assert [e.data["device.id"] for e in hc.batches[0]] == ["d2"]
+
+
+def test_poller_uses_poll_time_for_max_age():
+    status = {
+        "components": {
+            "main": {
+                "switch": {"switch": {"value": "on", "timestamp": "2026-11-03T11:00:00Z"}},
+                "battery": {"battery": {"value": 1, "timestamp": "2026-10-01T00:00:00Z"}},
+            }
+        }
+    }
+    st = FakeSmartThings([device(1)], {"d1": status})
+    hc = FakeHoneycomb()
+    poller = Poller(
+        st,
+        hc,
+        interval=60,
+        device_refresh=900,
+        concurrency=1,
+        allowlist=Allowlist.parse(["switch.switch", "battery.battery", "max-age-days: 5"]),
+        clock=FakeClock(),
+        now=lambda: T0,
+    )
+    poller.run_cycle()
+    data = hc.batches[0][0].data
+    assert data["main.switch.switch"] == "on"
+    assert "main.battery.battery" not in data
+    assert data[FILTERED_KEY]["main.battery.battery"] == 1
