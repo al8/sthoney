@@ -11,7 +11,7 @@ from typing import Any
 
 from sthoney.honeycomb import Event, HoneycombSender, SendResult
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsClient, SmartThingsError
-from sthoney.transform import Allowlist, device_to_event
+from sthoney.transform import TransformConfig, device_to_event
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class Poller:
         interval: float,
         device_refresh: float,
         concurrency: int = DEFAULT_CONCURRENCY,
-        allowlist: Allowlist | None = None,
+        transform_config: TransformConfig | None = None,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
@@ -81,7 +81,7 @@ class Poller:
         self._interval = interval
         self._device_refresh = device_refresh
         self._concurrency = concurrency
-        self._allowlist = allowlist
+        self._transform_config = transform_config
         self._clock = clock
         self._now = now
 
@@ -110,7 +110,9 @@ class Poller:
             stale = " (using cached list)" if self._devices is not None else ""
             log.warning("device list refresh failed%s: %s", stale, e)
             return
-        kept = [d for d in devices if not (self._allowlist and self._allowlist.skips(d))]
+        kept = [
+            d for d in devices if not (self._transform_config and self._transform_config.skips(d))
+        ]
         self._devices, self._locations, self._rooms = kept, locations, rooms
         self._refreshed_at = self._clock()
         skipped = len(devices) - len(kept)
@@ -187,7 +189,7 @@ class Poller:
                     continue
                 result.polled += 1
                 data = device_to_event(
-                    device, status, self._rooms, self._locations, self._allowlist, poll_time
+                    device, status, self._rooms, self._locations, self._transform_config, poll_time
                 )
                 events.append(Event(poll_time, data))
 

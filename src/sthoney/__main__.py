@@ -10,7 +10,7 @@ from sthoney.config import ConfigError, load_config
 from sthoney.honeycomb import HoneycombSender
 from sthoney.poller import Poller
 from sthoney.smartthings import SmartThingsClient
-from sthoney.transform import Allowlist
+from sthoney.transform import TransformConfig
 
 log = logging.getLogger("sthoney")
 
@@ -35,9 +35,9 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", e)
         return 2
     try:
-        allowlist = Allowlist.load(config.transform_allowlist)
+        transform_config = TransformConfig.load(config.transform_config)
     except (OSError, ValueError) as e:
-        log.error("can't load allowlist: %s", e)
+        log.error("can't load transform config: %s", e)
         return 2
 
     with (
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
             hc,
             interval=config.poll_interval_seconds,
             device_refresh=config.device_refresh_seconds,
-            allowlist=allowlist,
+            transform_config=transform_config,
         )
         if args.once:
             return 0 if poller.run_cycle().ok else 1
@@ -63,11 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
         log.info(
-            "starting: dataset=%s interval=%ss device_refresh=%ss allowlist=%s",
+            "starting: dataset=%s interval=%ss device_refresh=%ss transform_config=%s",
             config.honeycomb_dataset,
             config.poll_interval_seconds,
             config.device_refresh_seconds,
-            config.transform_allowlist,
+            config.transform_config,
         )
         poller.run_forever(stop)
         log.info("stopped")

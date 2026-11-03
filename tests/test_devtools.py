@@ -15,16 +15,16 @@ def fixture(name: str) -> dict:
 
 
 @pytest.fixture
-def allowlist_file(tmp_path):
-    path = tmp_path / "allow.txt"
-    path.write_text("temperatureMeasurement.temperature\ncontactSensor.contact\n")
+def config_file(tmp_path):
+    path = tmp_path / "transform_config.yml"
+    path.write_text("allow:\n  - temperatureMeasurement.temperature\n  - contactSensor.contact\n")
     return path
 
 
-def run_transform(snapshot_file, allowlist_file, tmp_path):
+def run_transform(snapshot_file, config_file, tmp_path):
     out, table = tmp_path / "transform.json", tmp_path / "transform.md"
     args = ["transform", "-i", str(snapshot_file), "-o", str(out), "--table", str(table)]
-    assert devtools.main([*args, "--allowlist", str(allowlist_file)]) == 0
+    assert devtools.main([*args, "--config", str(config_file)]) == 0
     return out, table
 
 
@@ -72,8 +72,8 @@ def test_fetch_requires_token(monkeypatch):
         devtools.main(["fetch"])
 
 
-def test_transform_writes_events_and_tables(snapshot_file, allowlist_file, tmp_path, capsys):
-    out, table = run_transform(snapshot_file, allowlist_file, tmp_path)
+def test_transform_writes_events_and_tables(snapshot_file, config_file, tmp_path, capsys):
+    out, table = run_transform(snapshot_file, config_file, tmp_path)
 
     events = json.loads(out.read_text())
     assert len(events) == 1  # the broken device is skipped
@@ -96,20 +96,20 @@ def test_transform_writes_events_and_tables(snapshot_file, allowlist_file, tmp_p
     assert "1 devices skipped" in capsys.readouterr().err
 
 
-def test_transform_reports_bad_allowlist(snapshot_file, tmp_path):
-    bad = tmp_path / "bad.txt"
-    bad.write_text("nodot\n")
-    with pytest.raises(SystemExit, match="bad.txt: line 1"):
+def test_transform_reports_bad_config(snapshot_file, tmp_path):
+    bad = tmp_path / "bad.yml"
+    bad.write_text("allow:\n  - nodot\n")
+    with pytest.raises(SystemExit, match=r"bad.yml: allow\[0\]"):
         run_transform(snapshot_file, bad, tmp_path)
 
 
 @respx.mock
 def test_send_dry_run_makes_no_network_calls(
-    snapshot_file, allowlist_file, tmp_path, monkeypatch, capsys
+    snapshot_file, config_file, tmp_path, monkeypatch, capsys
 ):
     # respx.mock with no routes: any real HTTP call would raise.
     monkeypatch.setenv("HONEYCOMB_API_KEY", "secret-key-123")
-    events, _ = run_transform(snapshot_file, allowlist_file, tmp_path)
+    events, _ = run_transform(snapshot_file, config_file, tmp_path)
     send_out = tmp_path / "send.json"
     capsys.readouterr()
 
@@ -129,9 +129,9 @@ def test_send_dry_run_makes_no_network_calls(
     assert "battery" not in text
 
 
-def test_send_for_real_requires_key(snapshot_file, allowlist_file, tmp_path, monkeypatch):
+def test_send_for_real_requires_key(snapshot_file, config_file, tmp_path, monkeypatch):
     monkeypatch.delenv("HONEYCOMB_API_KEY", raising=False)
-    events, _ = run_transform(snapshot_file, allowlist_file, tmp_path)
+    events, _ = run_transform(snapshot_file, config_file, tmp_path)
     with pytest.raises(SystemExit, match="HONEYCOMB_API_KEY"):
         devtools.main(["send", "-i", str(events)])
 

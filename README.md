@@ -57,19 +57,32 @@ Fields are named `<component>.<capability>.<attribute>`. The event timestamp is
 the poll time; each attribute's own SmartThings `timestamp` is kept as a
 `….timestamp` field so you can tell stale readings from fresh ones.
 
-Only attributes listed in [transform_allowlist.txt](transform_allowlist.txt) are
-sent, with their `.unit` and `.timestamp` fields. The file has one
-`capability.attribute` per line (or `capability.*` for a whole capability), and
-each line applies to every component. The defaults keep readings such as power,
-temperature, switches and sensors, and leave out bookkeeping such as
-`firmwareUpdate`, `ocf` metadata and fixed settings. A `skip-category: <name>`
-line drops every device in that category (for example `skip-category: Hub`);
-skipped devices aren't polled at all. A `max-age-days: <n>` line stops dead
-devices from reporting their last values forever: if none of a device's allowed
-readings has a SmartThings timestamp within n days of the poll, all of them are
-held back. A device with at least one fresh reading sends all its allowed
-readings, even old ones, because many attributes (motion, contact, smoke) only
-update when they change. Readings with no timestamp are always held back.
+What gets sent is set in [transform_config.yml](transform_config.yml):
+
+```yaml
+allow:                 # attributes to send, as capability.attribute
+  - powerMeter.power
+  - temperatureMeasurement.temperature
+  - firmwareUpdate.*   # capability.* allows a whole capability
+skip_categories:       # device categories to skip entirely
+  - Hub
+max_age_days: 5        # per-device staleness cutoff
+```
+
+- **`allow`**: only these attributes are sent, with their `.unit` and
+  `.timestamp` fields. Each entry applies to every component. The defaults keep
+  readings such as power, temperature, switches and sensors, and leave out
+  bookkeeping such as `firmwareUpdate`, `ocf` metadata and fixed settings.
+- **`skip_categories`**: every device in these categories is dropped, and
+  skipped devices aren't polled at all.
+- **`max_age_days`**: stops dead devices from reporting their last values
+  forever. If none of a device's allowed readings has a SmartThings timestamp
+  within this many days of the poll, all of them are held back. A device with
+  at least one fresh reading sends all its allowed readings, even old ones,
+  because many attributes (motion, contact, smoke) only update when they change.
+  Readings with no timestamp are always held back. Leave it out to turn the
+  check off.
+
 A device left with no readings at all isn't sent. Leftover attributes are
 gathered under a `_FILTERED` field, which the sender always removes, so they
 show up in the devtools output but never reach Honeycomb.
@@ -88,7 +101,7 @@ Set through environment variables:
 | `HONEYCOMB_DATASET`       | Target dataset                                 | `smartthings` |
 | `POLL_INTERVAL_SECONDS`   | Time between polls                             | `60`       |
 | `DEVICE_REFRESH_SECONDS`  | How often to re-read the device and room lists | `900`      |
-| `TRANSFORM_ALLOWLIST`     | Path to the allowlist of attributes to send    | `transform_allowlist.txt` |
+| `TRANSFORM_CONFIG`        | Path to the transform config (what to send)    | `transform_config.yml` |
 
 **SmartThings auth:** a personal access token from
 <https://account.smartthings.com/tokens> is the quickest way to start. Newer
@@ -152,18 +165,18 @@ error is saved in that device's entry instead.
 uv run python -m sthoney.devtools transform
 ```
 
-Reads `snapshots/fetch.json`, applies `transform_allowlist.txt` (or
-`--allowlist <file>`), and writes two files:
+Reads `snapshots/fetch.json`, applies `transform_config.yml` (or
+`--config <file>`), and writes two files:
 
 - `snapshots/transform.json`: one event per device, exactly as the sender gets
-  it. Attributes the allowlist leaves out are kept under `_FILTERED` so you can
+  it. Attributes the transform config leaves out are kept under `_FILTERED` so you can
   see them.
 - `snapshots/transform.md`: Markdown tables for reading, best viewed in a
   Markdown preview (Cmd+Shift+V in VS Code).
   - *Devices*: one section per device category, starting with last update, age
     since that update, label, room and type, then the readings.
   - *Fields*: every field, whether it's sent, how many devices have it, and an
-    example value. Use it to decide what to add to the allowlist.
+    example value. Use it to decide what to add to `allow`.
 
 **3. View the Honeycomb calls without sending them.**
 

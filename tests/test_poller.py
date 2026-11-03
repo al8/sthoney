@@ -6,7 +6,7 @@ import pytest
 from sthoney.honeycomb import SendResult
 from sthoney.poller import DEFAULT_RATE_LIMIT_PAUSE, Poller
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsError
-from sthoney.transform import FILTERED_KEY, Allowlist
+from sthoney.transform import FILTERED_KEY, TransformConfig
 
 T0 = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 
@@ -291,7 +291,7 @@ def test_events_keep_device_order(concurrency):
     assert [e.data["device.id"] for e in hc.batches[0]] == [f"d{i}" for i in range(10)]
 
 
-def test_poller_applies_allowlist():
+def test_poller_applies_transform_config():
     status = {
         "components": {
             "main": {"switch": {"switch": {"value": "on"}}, "ocf": {"n": {"value": "Plug"}}}
@@ -305,7 +305,7 @@ def test_poller_applies_allowlist():
         interval=60,
         device_refresh=900,
         concurrency=1,
-        allowlist=Allowlist.parse(["switch.switch"]),
+        transform_config=TransformConfig.from_dict({"allow": ["switch.switch"]}),
         clock=FakeClock(),
         now=lambda: T0,
     )
@@ -325,7 +325,7 @@ def test_poller_skips_devices_by_category():
         interval=60,
         device_refresh=900,
         concurrency=1,
-        allowlist=Allowlist.parse(["skip-category: Hub"]),
+        transform_config=TransformConfig.from_dict({"skip_categories": ["Hub"]}),
         clock=FakeClock(),
         now=lambda: T0,
     )
@@ -357,7 +357,9 @@ def test_poller_uses_poll_time_for_max_age():
         interval=60,
         device_refresh=900,
         concurrency=1,
-        allowlist=Allowlist.parse(["switch.switch", "battery.battery", "max-age-days: 5"]),
+        transform_config=TransformConfig.from_dict(
+            {"allow": ["switch.switch", "battery.battery"], "max_age_days": 5}
+        ),
         clock=FakeClock(),
         now=lambda: T0,
     )

@@ -57,7 +57,7 @@ class SendResult:
 
 def _encode(event: Event) -> str:
     ts = event.time if event.time.tzinfo else event.time.replace(tzinfo=UTC)
-    # Fields the allowlist filtered out are kept for inspection, never sent.
+    # Fields the transform config filtered out are kept for inspection, never sent.
     data = {k: v for k, v in event.data.items() if k != FILTERED_KEY}
     return json.dumps(
         {"time": ts.astimezone(UTC).isoformat(), "data": data},

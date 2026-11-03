@@ -12,7 +12,7 @@ def test_defaults():
     assert config.honeycomb_dataset == "smartthings"
     assert config.poll_interval_seconds == 60
     assert config.device_refresh_seconds == 900
-    assert config.transform_allowlist == "transform_allowlist.txt"
+    assert config.transform_config == "transform_config.yml"
 
 
 def test_overrides():

@@ -22,14 +22,14 @@ import httpx
 
 from sthoney.honeycomb import Event, HoneycombSender
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsClient, SmartThingsError
-from sthoney.transform import FILTERED_KEY, Allowlist, device_to_event, has_readings
+from sthoney.transform import FILTERED_KEY, TransformConfig, device_to_event, has_readings
 
 DEFAULT_DIR = Path("snapshots")
 DEFAULT_FETCH = DEFAULT_DIR / "fetch.json"
 DEFAULT_TRANSFORM = DEFAULT_DIR / "transform.json"
 DEFAULT_TRANSFORM_MD = DEFAULT_DIR / "transform.md"
 DEFAULT_SEND = DEFAULT_DIR / "send.json"
-DEFAULT_ALLOWLIST = "transform_allowlist.txt"
+DEFAULT_TRANSFORM_CONFIG = "transform_config.yml"
 
 
 def _require_env(name: str) -> str:
@@ -95,7 +95,9 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 # -- 2. transform -----------------------------------------------------------
 
 
-def snapshot_to_events(snapshot: dict[str, Any], allowlist: Allowlist | None) -> list[Event]:
+def snapshot_to_events(
+    snapshot: dict[str, Any], transform_config: TransformConfig | None
+) -> list[Event]:
     poll_time = datetime.fromisoformat(snapshot["fetched_at"])
     return [
         Event(
@@ -105,12 +107,13 @@ def snapshot_to_events(snapshot: dict[str, Any], allowlist: Allowlist | None) ->
                 entry["status"],
                 snapshot["rooms"],
                 snapshot["locations"],
-                allowlist,
+                transform_config,
                 poll_time,
             ),
         )
         for entry in snapshot["devices"]
-        if entry.get("status") is not None and not (allowlist and allowlist.skips(entry["device"]))
+        if entry.get("status") is not None
+        and not (transform_config and transform_config.skips(entry["device"]))
     ]
 
 
@@ -134,7 +137,8 @@ def fields_table(events: list[Event]) -> str:
     lines = [
         "# Fields",
         "",
-        f"{sent_count} fields sent, {len(counts) - sent_count} filtered out by the allowlist.",
+        f"{sent_count} fields sent, {len(counts) - sent_count} filtered out "
+        "by the transform config.",
         "",
         "| Sent | Field | Devices | Example |",
         "| --- | --- | --- | --- |",
@@ -280,7 +284,7 @@ def devices_table(events: list[Event]) -> str:
             "",
             f"## Not sent ({len(not_sent)})",
             "",
-            "Every reading was filtered (not on the allowlist, older than max-age-days, "
+            "Every reading was filtered (not in `allow`, device older than max_age_days, "
             "or no timestamp). See `_FILTERED` in transform.json for the values.",
             "",
             "| Label | Room | Type | Newest filtered reading | Age | Filtered fields |",
@@ -313,11 +317,11 @@ def devices_table(events: list[Event]) -> str:
 
 def cmd_transform(args: argparse.Namespace) -> int:
     try:
-        allowlist = Allowlist.load(args.allowlist)
+        transform_config = TransformConfig.load(args.config)
     except (OSError, ValueError) as e:
-        sys.exit(f"error: can't load allowlist: {e}")
+        sys.exit(f"error: can't load transform config: {e}")
     snapshot = json.loads(args.input.read_text())
-    events = snapshot_to_events(snapshot, allowlist)
+    events = snapshot_to_events(snapshot, transform_config)
     _write_json(args.output, [{"time": e.time.isoformat(), "data": e.data} for e in events])
     args.table.parent.mkdir(parents=True, exist_ok=True)
     args.table.write_text(devices_table(events) + "\n" + fields_table(events))
@@ -326,7 +330,7 @@ def cmd_transform(args: argparse.Namespace) -> int:
     by_category = [
         entry["device"].get("label") or entry["device"]["deviceId"]
         for entry in snapshot["devices"]
-        if allowlist.skips(entry["device"])
+        if transform_config.skips(entry["device"])
     ]
     notes = []
     if by_category:
@@ -335,7 +339,7 @@ def cmd_transform(args: argparse.Namespace) -> int:
         notes.append(f"{no_status} devices skipped: no status")
     print(
         f"wrote {args.output} ({len(events)} events) and {args.table}, "
-        f"using {args.allowlist}" + "".join(f"; {n}" for n in notes),
+        f"using {args.config}" + "".join(f"; {n}" for n in notes),
         file=sys.stderr,
     )
     return 0
@@ -428,10 +432,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Markdown tables of devices and fields",
     )
     p.add_argument(
-        "--allowlist",
+        "--config",
         type=Path,
-        default=Path(os.environ.get("TRANSFORM_ALLOWLIST", "").strip() or DEFAULT_ALLOWLIST),
-        help="allowed properties (default: $TRANSFORM_ALLOWLIST or transform_allowlist.txt)",
+        default=Path(os.environ.get("TRANSFORM_CONFIG", "").strip() or DEFAULT_TRANSFORM_CONFIG),
+        help="what to send (default: $TRANSFORM_CONFIG or transform_config.yml)",
     )
     p.set_defaults(func=cmd_transform)
 

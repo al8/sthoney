@@ -5,14 +5,14 @@ import pytest
 
 from sthoney.transform import (
     FILTERED_KEY,
-    Allowlist,
+    TransformConfig,
     device_category,
     device_to_event,
     flatten_status,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
-REPO_ALLOWLIST = Path(__file__).parent.parent / "transform_allowlist.txt"
+REPO_CONFIG = Path(__file__).parent.parent / "transform_config.yml"
 
 
 def load(name: str) -> dict:
@@ -111,46 +111,69 @@ def test_device_category(components, expected):
     assert device_category({"deviceId": "d", "components": components}) == expected
 
 
-def test_allowlist_parse():
-    allowlist = Allowlist.parse(
-        [
-            "# comment",
-            "",
-            "switch.switch",
-            "  battery.battery   # trailing comment",
-            "samsungim.hueSyncMode.mode",
-            "ocf.*",
-        ]
+def test_config_allow_entries():
+    config = TransformConfig.from_dict(
+        {"allow": ["switch.switch", "battery.battery", "samsungim.hueSyncMode.mode", "ocf.*"]}
     )
-    assert allowlist.allows("switch", "switch")
-    assert allowlist.allows("battery", "battery")
-    assert allowlist.allows("samsungim.hueSyncMode", "mode")
-    assert allowlist.allows("ocf", "anything")
-    assert not allowlist.allows("switch", "other")
-    assert not allowlist.allows("samsungim", "hueSyncMode.mode")
+    assert config.allows("switch", "switch")
+    assert config.allows("battery", "battery")
+    assert config.allows("samsungim.hueSyncMode", "mode")
+    assert config.allows("ocf", "anything")
+    assert not config.allows("switch", "other")
+    assert not config.allows("samsungim", "hueSyncMode.mode")
 
 
-@pytest.mark.parametrize("line", ["switch", ".switch", "switch.", "switch switch.x"])
-def test_allowlist_rejects_bad_lines(line):
-    with pytest.raises(ValueError, match="line 2"):
-        Allowlist.parse(["switch.switch", line])
+@pytest.mark.parametrize("entry", ["switch", ".switch", "switch.", "switch switch.x"])
+def test_config_rejects_bad_allow_entries(entry):
+    with pytest.raises(ValueError, match=r"allow\[1\]: expected capability.attribute"):
+        TransformConfig.from_dict({"allow": ["switch.switch", entry]})
 
 
-def test_allowlist_load_names_the_file(tmp_path):
-    path = tmp_path / "allow.txt"
-    path.write_text("nodot\n")
-    with pytest.raises(ValueError, match="allow.txt: line 1"):
-        Allowlist.load(path)
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({"allow": "switch.switch"}, "allow: expected a list"),
+        ({"allow": [3]}, r"allow\[0\]: expected a non-empty string"),
+        ({"skip_categories": ["Hub", ""]}, r"skip_categories\[1\]: expected a non-empty string"),
+        ({"alow": []}, "unknown key"),
+        (["switch.switch"], "expected a mapping"),
+    ],
+)
+def test_config_rejects_bad_structure(data, message):
+    with pytest.raises(ValueError, match=message):
+        TransformConfig.from_dict(data)
 
 
-def test_repo_allowlist_parses_and_covers_basics():
-    allowlist = Allowlist.load(REPO_ALLOWLIST)
-    assert allowlist.allows("temperatureMeasurement", "temperature")
-    assert allowlist.allows("powerMeter", "power")
-    assert not allowlist.allows("firmwareUpdate", "currentVersion")
-    assert not allowlist.allows("ocf", "n")
-    assert "Hub" in allowlist.skip_categories
-    assert allowlist.max_age is not None
+def test_config_empty_or_null_sections():
+    config = TransformConfig.from_dict(None)
+    assert not config.allows("switch", "switch")
+    assert config.max_age is None
+    config = TransformConfig.from_dict({"allow": None, "skip_categories": None})
+    assert config.skip_categories == frozenset()
+
+
+def test_config_load_names_the_file(tmp_path):
+    path = tmp_path / "bad.yml"
+    path.write_text("allow:\n  - nodot\n")
+    with pytest.raises(ValueError, match=r"bad.yml: allow\[0\]"):
+        TransformConfig.load(path)
+
+
+def test_config_load_reports_invalid_yaml(tmp_path):
+    path = tmp_path / "broken.yml"
+    path.write_text("allow: [unclosed\n")
+    with pytest.raises(ValueError, match="broken.yml: invalid YAML"):
+        TransformConfig.load(path)
+
+
+def test_repo_config_loads_and_covers_basics():
+    config = TransformConfig.load(REPO_CONFIG)
+    assert config.allows("temperatureMeasurement", "temperature")
+    assert config.allows("powerMeter", "power")
+    assert not config.allows("firmwareUpdate", "currentVersion")
+    assert not config.allows("ocf", "n")
+    assert "Hub" in config.skip_categories
+    assert config.max_age is not None
 
 
 def test_filtered_attributes_go_under_filtered_key_on_every_component():
@@ -165,8 +188,8 @@ def test_filtered_attributes_go_under_filtered_key_on_every_component():
             "button2": {"firmwareUpdate": {"currentVersion": reading}},
         }
     }
-    allowlist = Allowlist.parse(["switch.switch", "battery.battery"])
-    event = device_to_event({"deviceId": "d1"}, status, {}, {}, allowlist)
+    config = TransformConfig.from_dict({"allow": ["switch.switch", "battery.battery"]})
+    event = device_to_event({"deviceId": "d1"}, status, {}, {}, config)
     assert event == {
         "device.id": "d1",
         "device.label": None,
@@ -184,25 +207,24 @@ def test_filtered_attributes_go_under_filtered_key_on_every_component():
 
 def test_no_filtered_key_when_nothing_is_filtered():
     status = {"components": {"main": {"switch": {"switch": {"value": "on"}}}}}
-    event = device_to_event({"deviceId": "d1"}, status, {}, {}, Allowlist.parse(["switch.*"]))
+    event = device_to_event(
+        {"deviceId": "d1"}, status, {}, {}, TransformConfig.from_dict({"allow": ["switch.*"]})
+    )
     assert FILTERED_KEY not in event
 
 
-def test_skip_category():
-    allowlist = Allowlist.parse(["switch.switch", "skip-category: Hub", "skip-category:Bridges"])
+def test_skip_categories():
+    config = TransformConfig.from_dict(
+        {"allow": ["switch.switch"], "skip_categories": ["Hub", "Bridges"]}
+    )
     hub = {"deviceId": "h", "components": [{"id": "main", "categories": [{"name": "Hub"}]}]}
     bridge = {"deviceId": "b", "components": [{"id": "main", "categories": [{"name": "Bridges"}]}]}
     light = {"deviceId": "l", "components": [{"id": "main", "categories": [{"name": "Light"}]}]}
-    assert allowlist.skips(hub)
-    assert allowlist.skips(bridge)
-    assert not allowlist.skips(light)
-    assert not allowlist.skips({"deviceId": "none"})
-    assert allowlist.allows("switch", "switch")
-
-
-def test_skip_category_needs_a_name():
-    with pytest.raises(ValueError, match="line 1: skip-category needs"):
-        Allowlist.parse(["skip-category:   "])
+    assert config.skips(hub)
+    assert config.skips(bridge)
+    assert not config.skips(light)
+    assert not config.skips({"deviceId": "none"})
+    assert config.allows("switch", "switch")
 
 
 def test_max_age_live_device_keeps_old_readings():
@@ -223,15 +245,17 @@ def test_max_age_live_device_keeps_old_readings():
             }
         }
     }
-    allowlist = Allowlist.parse(
-        [
-            "motionSensor.motion",
-            "temperatureMeasurement.temperature",
-            "powerMeter.power",
-            "max-age-days: 5",
-        ]
+    config = TransformConfig.from_dict(
+        {
+            "allow": [
+                "motionSensor.motion",
+                "temperatureMeasurement.temperature",
+                "powerMeter.power",
+            ],
+            "max_age_days": 5,
+        }
     )
-    allowed, filtered = flatten_status(status, allowlist, now)
+    allowed, filtered = flatten_status(status, config, now)
     assert allowed == {
         "main.motionSensor.motion": "inactive",
         "main.motionSensor.motion.timestamp": "2025-11-30T06:48:16.130Z",
@@ -252,13 +276,15 @@ def test_max_age_dead_device_filters_everything():
                 "contactSensor": {
                     "contact": {"value": "closed", "timestamp": "2023-07-08T00:00:00.000Z"}
                 },
-                # A fresh attribute that isn't on the allowlist doesn't make it alive.
+                # A fresh attribute that isn't on the config doesn't make it alive.
                 "ocf": {"n": {"value": "Sensor", "timestamp": "2026-11-10T11:59:00.000Z"}},
             }
         }
     }
-    allowlist = Allowlist.parse(["battery.battery", "contactSensor.contact", "max-age-days: 5"])
-    allowed, filtered = flatten_status(status, allowlist, now)
+    config = TransformConfig.from_dict(
+        {"allow": ["battery.battery", "contactSensor.contact"], "max_age_days": 5}
+    )
+    allowed, filtered = flatten_status(status, config, now)
     assert allowed == {}
     assert set(filtered) == {
         "main.battery.battery",
@@ -282,15 +308,19 @@ def test_max_age_alive_if_any_component_is_fresh():
             },
         }
     }
-    allowlist = Allowlist.parse(["battery.battery", "button.button", "max-age-days: 5"])
-    allowed, _ = flatten_status(status, allowlist, now)
+    config = TransformConfig.from_dict(
+        {"allow": ["battery.battery", "button.button"], "max_age_days": 5}
+    )
+    allowed, _ = flatten_status(status, config, now)
     assert allowed["main.battery.battery"] == 80
     assert allowed["button2.button.button"] == "pushed"
 
 
 def test_missing_timestamps_kept_without_max_age():
     status = {"components": {"main": {"powerMeter": {"power": {"value": 5}}}}}
-    allowed, filtered = flatten_status(status, Allowlist.parse(["powerMeter.power"]), None)
+    allowed, filtered = flatten_status(
+        status, TransformConfig.from_dict({"allow": ["powerMeter.power"]}), None
+    )
     assert allowed == {"main.powerMeter.power": 5}
     assert filtered == {}
 
@@ -299,18 +329,18 @@ def test_max_age_boundary_and_bad_timestamps():
     from datetime import UTC, datetime, timedelta
 
     now = datetime(2026, 11, 10, tzinfo=UTC)
-    allowlist = Allowlist.parse(["max-age-days: 5"])
-    assert not allowlist.too_old("2026-11-05T00:00:00Z", now)  # exactly 5 days
-    assert allowlist.too_old("2026-11-04T23:59:59Z", now)
-    assert allowlist.too_old("not a time", now)
-    assert allowlist.too_old(None, now)
-    assert not allowlist.too_old("2020-01-01T00:00:00Z", None)  # no poll time given
-    assert not Allowlist.parse([]).too_old(None, now)  # no max-age-days set
-    assert Allowlist.parse(["max-age-days: 0.5"]).max_age == timedelta(hours=12)
-    assert Allowlist.parse([]).max_age is None
+    config = TransformConfig.from_dict({"max_age_days": 5})
+    assert not config.too_old("2026-11-05T00:00:00Z", now)  # exactly 5 days
+    assert config.too_old("2026-11-04T23:59:59Z", now)
+    assert config.too_old("not a time", now)
+    assert config.too_old(None, now)
+    assert not config.too_old("2020-01-01T00:00:00Z", None)  # no poll time given
+    assert not TransformConfig.from_dict({}).too_old(None, now)  # no max_age_days set
+    assert TransformConfig.from_dict({"max_age_days": 0.5}).max_age == timedelta(hours=12)
+    assert TransformConfig.from_dict({}).max_age is None
 
 
-@pytest.mark.parametrize("value", ["", "0", "-1", "five"])
+@pytest.mark.parametrize("value", [0, -1, "five", True])
 def test_max_age_days_needs_positive_number(value):
-    with pytest.raises(ValueError, match="line 1: max-age-days needs a positive number"):
-        Allowlist.parse([f"max-age-days: {value}"])
+    with pytest.raises(ValueError, match="max_age_days: expected a positive number"):
+        TransformConfig.from_dict({"max_age_days": value})
