@@ -16,6 +16,15 @@ from typing import Any
 FILTERED_KEY = "_FILTERED"
 
 
+def _parse_time(timestamp: Any) -> datetime | None:
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(timestamp)
+    except ValueError:
+        return None
+
+
 def has_readings(data: Mapping[str, Any]) -> bool:
     """True if the event has anything besides `device.*` fields and FILTERED_KEY.
 
@@ -94,12 +103,8 @@ class Allowlist:
         """
         if self.max_age is None or now is None:
             return False
-        if not isinstance(timestamp, str):
-            return True
-        try:
-            return now - datetime.fromisoformat(timestamp) > self.max_age
-        except (ValueError, TypeError):
-            return True
+        parsed = _parse_time(timestamp)
+        return parsed is None or now - parsed > self.max_age
 
     def skips(self, device: Mapping[str, Any]) -> bool:
         """True if the device's category is listed with `skip-category:`."""
@@ -124,29 +129,44 @@ def flatten_status(
     SmartThings provides them. Attributes with no value (null or absent) are
     left out entirely.
 
-    Returns (allowed, filtered). An attribute is filtered if the allowlist
-    doesn't list it, or if max-age-days is set and its timestamp is missing or
-    more than that many days before `now` (the poll time). With no allowlist,
-    everything is allowed.
+    Returns (allowed, filtered). With no allowlist, everything is allowed.
+    Otherwise an attribute is filtered if the allowlist doesn't list it. With
+    max-age-days set, staleness is decided per device: if none of the device's
+    allowed readings is newer than max-age-days before `now` (the poll time),
+    the device counts as dead and all of them are filtered. A live device keeps
+    old readings too, since many attributes (motion, contact, smoke) only
+    update when they change. Readings with no usable timestamp are always
+    filtered when max-age-days is set.
     """
-    allowed: dict[str, Any] = {}
-    filtered: dict[str, Any] = {}
+    readings: list[tuple[str, str, str, Mapping[str, Any]]] = []
     for component, capabilities in (status.get("components") or {}).items():
         for capability, attributes in (capabilities or {}).items():
             for attribute, reading in (attributes or {}).items():
                 if not isinstance(reading, Mapping) or reading.get("value") is None:
                     continue
-                keep = allowlist is None or (
-                    allowlist.allows(capability, attribute)
-                    and not allowlist.too_old(reading.get("timestamp"), now)
-                )
-                fields = allowed if keep else filtered
                 key = f"{component}.{capability}.{attribute}"
-                fields[key] = _scalar(reading["value"])
-                if reading.get("unit") is not None:
-                    fields[f"{key}.unit"] = reading["unit"]
-                if reading.get("timestamp") is not None:
-                    fields[f"{key}.timestamp"] = reading["timestamp"]
+                readings.append((key, capability, attribute, reading))
+
+    check_age = allowlist is not None and allowlist.max_age is not None and now is not None
+    alive = not check_age or any(
+        allowlist.allows(capability, attribute)
+        and not allowlist.too_old(reading.get("timestamp"), now)
+        for _, capability, attribute, reading in readings
+    )
+
+    allowed: dict[str, Any] = {}
+    filtered: dict[str, Any] = {}
+    for key, capability, attribute, reading in readings:
+        keep = allowlist is None or (
+            allowlist.allows(capability, attribute)
+            and (not check_age or (alive and _parse_time(reading.get("timestamp")) is not None))
+        )
+        fields = allowed if keep else filtered
+        fields[key] = _scalar(reading["value"])
+        if reading.get("unit") is not None:
+            fields[f"{key}.unit"] = reading["unit"]
+        if reading.get("timestamp") is not None:
+            fields[f"{key}.timestamp"] = reading["timestamp"]
     return allowed, filtered
 
 

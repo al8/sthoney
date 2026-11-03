@@ -21,8 +21,9 @@ from sthoney.transform import FILTERED_KEY, has_readings
 
 log = logging.getLogger(__name__)
 
-# Honeycomb's documented limits are 1 MB per event and 5 MB per batch request.
-# Stay under them with some headroom.
+# Honeycomb documents a limit of 1 MB (uncompressed JSON) per event. It
+# doesn't document a limit per batch request, so batches are capped
+# conservatively; sthoney's requests are normally tens of KB.
 MAX_EVENT_BYTES = 900_000
 MAX_BATCH_BYTES = 4_500_000
 MAX_BATCH_EVENTS = 500

@@ -205,32 +205,87 @@ def test_skip_category_needs_a_name():
         Allowlist.parse(["skip-category:   "])
 
 
-def test_max_age_days_filters_old_readings():
+def test_max_age_live_device_keeps_old_readings():
     from datetime import UTC, datetime
 
     now = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
     status = {
         "components": {
             "main": {
-                "battery": {"battery": {"value": 1, "timestamp": "2023-01-01T00:00:00.000Z"}},
-                "switch": {"switch": {"value": "on", "timestamp": "2026-11-06T12:00:00.000Z"}},
-                "powerMeter": {"power": {"value": 5}},  # no timestamp: filtered
+                # Unchanged for a year, but the device is alive (see temperature).
+                "motionSensor": {
+                    "motion": {"value": "inactive", "timestamp": "2025-11-30T06:48:16.130Z"}
+                },
+                "temperatureMeasurement": {
+                    "temperature": {"value": 70.3, "timestamp": "2026-11-10T11:55:00.000Z"}
+                },
+                "powerMeter": {"power": {"value": 5}},  # no timestamp: still filtered
             }
         }
     }
     allowlist = Allowlist.parse(
-        ["battery.battery", "switch.switch", "powerMeter.power", "max-age-days: 5"]
+        [
+            "motionSensor.motion",
+            "temperatureMeasurement.temperature",
+            "powerMeter.power",
+            "max-age-days: 5",
+        ]
     )
     allowed, filtered = flatten_status(status, allowlist, now)
     assert allowed == {
-        "main.switch.switch": "on",
-        "main.switch.switch.timestamp": "2026-11-06T12:00:00.000Z",
+        "main.motionSensor.motion": "inactive",
+        "main.motionSensor.motion.timestamp": "2025-11-30T06:48:16.130Z",
+        "main.temperatureMeasurement.temperature": 70.3,
+        "main.temperatureMeasurement.temperature.timestamp": "2026-11-10T11:55:00.000Z",
     }
-    assert filtered == {
-        "main.battery.battery": 1,
-        "main.battery.battery.timestamp": "2023-01-01T00:00:00.000Z",
-        "main.powerMeter.power": 5,
+    assert filtered == {"main.powerMeter.power": 5}
+
+
+def test_max_age_dead_device_filters_everything():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+    status = {
+        "components": {
+            "main": {
+                "battery": {"battery": {"value": 1, "timestamp": "2023-05-31T00:00:00.000Z"}},
+                "contactSensor": {
+                    "contact": {"value": "closed", "timestamp": "2023-07-08T00:00:00.000Z"}
+                },
+                # A fresh attribute that isn't on the allowlist doesn't make it alive.
+                "ocf": {"n": {"value": "Sensor", "timestamp": "2026-11-10T11:59:00.000Z"}},
+            }
+        }
     }
+    allowlist = Allowlist.parse(["battery.battery", "contactSensor.contact", "max-age-days: 5"])
+    allowed, filtered = flatten_status(status, allowlist, now)
+    assert allowed == {}
+    assert set(filtered) == {
+        "main.battery.battery",
+        "main.battery.battery.timestamp",
+        "main.contactSensor.contact",
+        "main.contactSensor.contact.timestamp",
+        "main.ocf.n",
+        "main.ocf.n.timestamp",
+    }
+
+
+def test_max_age_alive_if_any_component_is_fresh():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+    status = {
+        "components": {
+            "main": {"battery": {"battery": {"value": 80, "timestamp": "2026-01-01T00:00:00Z"}}},
+            "button2": {
+                "button": {"button": {"value": "pushed", "timestamp": "2026-11-10T08:00:00Z"}}
+            },
+        }
+    }
+    allowlist = Allowlist.parse(["battery.battery", "button.button", "max-age-days: 5"])
+    allowed, _ = flatten_status(status, allowlist, now)
+    assert allowed["main.battery.battery"] == 80
+    assert allowed["button2.button.button"] == "pushed"
 
 
 def test_missing_timestamps_kept_without_max_age():

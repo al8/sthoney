@@ -59,10 +59,13 @@ battery.battery
 # `skip-category: <name>` drops every device in that category (the section
 # names in transform.md). Skipped devices aren't polled or sent.
 skip-category: Hub
+skip-category: PresenceSensor
 
 # --- Stale readings ---
-# `max-age-days: <n>` holds back any reading whose SmartThings timestamp is
-# more than n days before the poll, or that has no timestamp at all (it goes
-# to _FILTERED instead). Note that
-# some attributes only update when they change, e.g. smoke/CO "clear".
+# `max-age-days: <n>` decides per device: if none of a device's allowed
+# readings has a timestamp within n days of the poll, the device counts as
+# dead and all its readings go to _FILTERED. A live device sends all its
+# allowed readings, even old ones, because many attributes (motion, contact,
+# smoke/CO) only update when they change. Readings with no timestamp at all
+# are always held back.
 max-age-days: 5

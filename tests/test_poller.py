@@ -344,7 +344,12 @@ def test_poller_uses_poll_time_for_max_age():
             }
         }
     }
-    st = FakeSmartThings([device(1)], {"d1": status})
+    dead = {
+        "components": {
+            "main": {"battery": {"battery": {"value": 1, "timestamp": "2026-10-01T00:00:00Z"}}}
+        }
+    }
+    st = FakeSmartThings([device(1), device(2)], {"d1": status, "d2": dead})
     hc = FakeHoneycomb()
     poller = Poller(
         st,
@@ -357,7 +362,10 @@ def test_poller_uses_poll_time_for_max_age():
         now=lambda: T0,
     )
     poller.run_cycle()
-    data = hc.batches[0][0].data
-    assert data["main.switch.switch"] == "on"
-    assert "main.battery.battery" not in data
-    assert data[FILTERED_KEY]["main.battery.battery"] == 1
+    live, dead_event = (e.data for e in hc.batches[0])
+    # d1 is alive (fresh switch at T0 - 1h), so its old battery is still sent.
+    assert live["main.switch.switch"] == "on"
+    assert live["main.battery.battery"] == 1
+    # d2's only reading is a month old relative to the poll time: dead.
+    assert "main.battery.battery" not in dead_event
+    assert dead_event[FILTERED_KEY]["main.battery.battery"] == 1
