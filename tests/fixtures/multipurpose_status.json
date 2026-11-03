@@ -1,0 +1,22 @@
+{
+  "components": {
+    "main": {
+      "contactSensor": {
+        "contact": {"value": "closed", "timestamp": "2026-11-03T12:00:00.000Z"}
+      },
+      "temperatureMeasurement": {
+        "temperature": {"value": 21.5, "unit": "C", "timestamp": "2026-11-03T11:58:10.000Z"},
+        "temperatureRange": {"value": null}
+      },
+      "battery": {
+        "battery": {"value": 87, "unit": "%", "timestamp": "2026-11-02T08:00:00.000Z"},
+        "type": {"value": null}
+      },
+      "custom.disabledCapabilities": {
+        "disabledCapabilities": {"value": ["threeAxis", "accelerationSensor"], "timestamp": "2026-10-01T00:00:00.000Z"}
+      },
+      "healthCheck": {}
+    },
+    "extra": {}
+  }
+}
