@@ -224,3 +224,7 @@ snapshots/
 
 # SmartThings OAuth tokens (rewritten on every refresh)
 .smartthings_oauth.json
+
+# Deployment env files (secrets); the example is committed
+.env.*
+!.env.production.example

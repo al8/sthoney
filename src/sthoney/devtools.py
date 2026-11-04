@@ -584,13 +584,18 @@ def main(argv: list[str] | None = None) -> int:
         "--env-file",
         type=Path,
         default=Path(".env"),
-        help="env file to update (default: .env); pass '' to leave it alone",
+        help="env file to update (default: .env)",
+    )
+    p.add_argument(
+        "--no-env-file",
+        action="store_true",
+        help="don't update any env file (e.g. inside Docker, where settings come from compose)",
     )
     p.add_argument("--no-browser", action="store_true", help="don't open the link automatically")
     p.set_defaults(func=cmd_oauth_login)
 
     args = parser.parse_args(argv)
-    if getattr(args, "env_file", None) == Path(""):
+    if getattr(args, "no_env_file", False) or getattr(args, "env_file", None) == Path(""):
         args.env_file = None
     return args.func(args)
 

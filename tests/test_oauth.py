@@ -263,7 +263,7 @@ def test_oauth_login_rejects_state_mismatch(tmp_path, monkeypatch):
     )
     token_route = respx.post(TOKEN_URL)
     with pytest.raises(SystemExit, match="state .* doesn't match"):
-        devtools.main(["oauth-login", "--token-file", str(tmp_path / "t.json"), "--env-file", ""])
+        devtools.main(["oauth-login", "--token-file", str(tmp_path / "t.json"), "--no-env-file"])
     assert not token_route.called
 
 
@@ -281,7 +281,8 @@ def test_current_access_token_uses_saved_token_when_fresh(tmp_path):
 
 
 @respx.mock
-def test_current_access_token_refreshes_near_expiry_and_saves(tmp_path):
+def test_current_access_token_refreshes_near_expiry_and_saves(tmp_path, caplog):
+    caplog.set_level("INFO")
     path = tmp_path / "t.json"
     oauth.save_tokens(path, TokenSet("acc-1", "ref-1", T0 + timedelta(minutes=30)))
     route = respx.post(TOKEN_URL).respond(json=token_body("acc-2", "ref-2"))
@@ -291,6 +292,8 @@ def test_current_access_token_refreshes_near_expiry_and_saves(tmp_path):
     saved = oauth.load_tokens(path)
     assert (saved.access_token, saved.refresh_token) == ("acc-2", "ref-2")
     assert saved.expires_at == T0 + timedelta(seconds=86399)
+    assert "refreshed SmartThings OAuth tokens" in caplog.text
+    assert "acc-2" not in caplog.text and "ref-2" not in caplog.text
 
 
 @respx.mock

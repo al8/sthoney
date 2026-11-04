@@ -1,0 +1,27 @@
+# Run sthoney with Docker Compose (see "Deploying on Windows" in the README).
+services:
+  sthoney:
+    build: .
+    image: sthoney:local
+    restart: unless-stopped
+    # Secrets and settings. Lives only on the deployment machine, never in git.
+    env_file: .env.production
+    environment:
+      SMARTTHINGS_TOKEN_FILE: /data/smartthings_oauth.json
+    volumes:
+      # The OAuth token file, rewritten on every refresh. A named volume (on
+      # WSL2's Linux filesystem) keeps the atomic rename and 600 permissions
+      # reliable, unlike a bind mount of a Windows folder.
+      - sthoney-data:/data
+      # Edit transform_config.yml here, then `docker compose restart`.
+      - ./transform_config.yml:/app/transform_config.yml:ro
+    # A Honeycomb send can take ~70s in the worst case (retries); let it finish.
+    stop_grace_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  sthoney-data:

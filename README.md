@@ -5,8 +5,8 @@ SmartThings and sends it to [Honeycomb](https://www.honeycomb.io/) as events, so
 you can query, graph and alert on your home's sensors (temperature, power, contact,
 motion, battery and so on).
 
-> **Status:** early. The poller runs locally; Docker packaging for deployment
-> isn't done yet.
+> **Status:** early. The poller runs locally and in Docker; see
+> [Deploying on Windows](#deploying-on-windows-docker).
 
 ## Architecture
 
@@ -246,6 +246,95 @@ use. The newer docs show the same paths under `/v1/`.
   get sent.
 - A failed Honeycomb send is retried a few times with backoff, then dropped and
   logged. sthoney doesn't buffer to disk.
+
+## Deploying on Windows (Docker)
+
+sthoney runs as a Docker container under Docker Desktop (WSL2), built on the
+Windows machine itself from a clone of this repo. Compose restarts it after
+crashes and reboots.
+
+### What the machine needs
+
+- **Docker Desktop** with the WSL2 backend. In its settings, turn on
+  **Start Docker Desktop when you sign in**: it runs per user, so nothing
+  starts until someone is signed in.
+- **Automatic sign-in after reboots**, if Windows reboots for updates
+  unattended. Otherwise sthoney stays down until someone signs in.
+- **Sleep turned off.** A sleeping PC leaves gaps in the data.
+- **Git for Windows.** The repo is private; the first `git clone` opens a
+  browser to sign in to GitHub (Git Credential Manager remembers it).
+
+### First-time setup
+
+In PowerShell:
+
+```powershell
+git clone https://github.com/al8/sthoney.git
+cd sthoney
+copy .env.production.example .env.production
+notepad .env.production
+```
+
+Fill in `.env.production`:
+
+- `HONEYCOMB_API_KEY`: an ingest key for the Honeycomb environment you want
+  the data in, for example production rather than the `test` environment used
+  while developing.
+- `SMARTTHINGS_CLIENT_ID` and `SMARTTHINGS_CLIENT_SECRET`: from the OAuth-In
+  app (see [OAuth](#oauth-for-deployments)). The same app works on any
+  machine.
+
+The file is git-ignored and stays on this machine.
+
+Build the image, then sign in to SmartThings once, inside the container:
+
+```powershell
+docker compose build
+docker compose run --rm sthoney python -m sthoney.devtools oauth-login --no-browser --no-env-file
+```
+
+The login prints a link. Open it in a browser on the Windows machine, approve
+access, and paste back the URL you land on. The tokens are saved to the
+`sthoney-data` Docker volume (`/data/smartthings_oauth.json` in the
+container), where sthoney refreshes them from then on.
+
+Then start it, and watch the first few cycles:
+
+```powershell
+docker compose up -d
+docker compose logs -f
+```
+
+Each minute should log a `cycle:` line with `failed=0`. Press Ctrl-C to stop
+watching the logs; sthoney keeps running.
+
+### Day to day
+
+| Task | Command |
+| --- | --- |
+| See recent logs | `docker compose logs --tail 50` |
+| Change what's sent | edit `transform_config.yml`, then `docker compose restart` |
+| Update to the latest code | `git pull`, then `docker compose up -d --build` |
+| Stop / start | `docker compose stop` / `docker compose start` |
+| Sign in again (after `auth_failed` with "run oauth-login again") | the `oauth-login` command above, then `docker compose restart` |
+
+Logs are capped at 3 files of 10 MB. On `docker compose stop`, sthoney gets
+90 seconds to finish a send in progress.
+
+### Why the token file is in a Docker volume
+
+sthoney rewrites the token file on every refresh by writing a temporary file
+and renaming it over the old one, with 600 permissions. A named volume lives
+on WSL2's Linux filesystem, where that's reliable. A bind-mounted Windows
+folder may not support it, and a failed save after SmartThings has already
+rotated the refresh token would mean signing in again.
+
+### Monitoring
+
+The most reliable check is in Honeycomb itself: add a **trigger** on the
+`smartthings` dataset that alerts when `COUNT` drops to 0 over 5 minutes. That
+catches every failure (expired sign-in, stopped container, PC asleep or
+offline) without logging in to the Windows machine.
 
 ## Development
 

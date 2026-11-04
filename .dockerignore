@@ -1,0 +1,11 @@
+# Keep secrets, local data and dev files out of the build context.
+.env
+.env.*
+.smartthings_oauth.json
+snapshots/
+.git/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+tests/

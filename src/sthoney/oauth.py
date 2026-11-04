@@ -7,6 +7,7 @@ See the README's "SmartThings authentication" section.
 """
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -31,6 +32,8 @@ DEFAULT_SCOPES = ("r:devices:*", "r:locations:*")
 DEFAULT_REDIRECT_URI = "https://httpbin.org/get"
 DEFAULT_TOKEN_FILE = ".smartthings_oauth.json"
 DEFAULT_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
+log = logging.getLogger(__name__)
 
 
 class OAuthError(Exception):
@@ -271,6 +274,10 @@ def current_access_token(
         return tokens.access_token
     new = refresh_tokens(http, client_id, client_secret, tokens.refresh_token, now)
     save_tokens(token_file, new)
+    log.info(
+        "refreshed SmartThings OAuth tokens; new access token expires %s",
+        new.expires_at.strftime("%Y-%m-%d %H:%M UTC"),
+    )
     return new.access_token
 
 
@@ -323,6 +330,11 @@ class OAuthTokenProvider:
                 self._http, self._client_id, self._client_secret, tokens.refresh_token
             )
             save_tokens(self._token_file, new)
+            log.warning(
+                "SmartThings answered 401; refreshed OAuth tokens early; new access token "
+                "expires %s",
+                new.expires_at.strftime("%Y-%m-%d %H:%M UTC"),
+            )
             return True
 
     def close(self) -> None:
