@@ -5,11 +5,12 @@ and httpx.Client is safe to share between threads.
 """
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
 from sthoney.config import SMARTTHINGS_API_URL
+from sthoney.oauth import OAuthError
 
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
@@ -23,7 +24,30 @@ class SmartThingsError(Exception):
 
 
 class AuthError(SmartThingsError):
-    """401/403: the token is invalid or expired. Retrying won't help."""
+    """401/403, or the OAuth token couldn't be loaded or refreshed. Retrying won't help."""
+
+
+class TokenProvider(Protocol):
+    def token(self) -> str:
+        """The access token to use for the next request."""
+        ...
+
+    def force_refresh(self, rejected: str) -> bool:
+        """SmartThings rejected `rejected` with 401. Return True to retry once."""
+        ...
+
+
+class StaticToken:
+    """A fixed token, such as a personal access token. Can't be refreshed."""
+
+    def __init__(self, token: str):
+        self._token = token
+
+    def token(self) -> str:
+        return self._token
+
+    def force_refresh(self, rejected: str) -> bool:
+        return False
 
 
 class RateLimited(SmartThingsError):
@@ -45,13 +69,13 @@ def _retry_after(response: httpx.Response) -> float | None:
 class SmartThingsClient:
     def __init__(
         self,
-        token: str,
+        token: str | TokenProvider,
         base_url: str = SMARTTHINGS_API_URL,
         http: httpx.Client | None = None,
     ):
         self._base_url = base_url.rstrip("/")
         self._http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
-        self._headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        self._tokens: TokenProvider = StaticToken(token) if isinstance(token, str) else token
 
     def close(self) -> None:
         self._http.close()
@@ -67,18 +91,41 @@ class SmartThingsClient:
             return path_or_url
         return f"{self._base_url}/{path_or_url.lstrip('/')}"
 
-    def _get(self, path_or_url: str) -> dict[str, Any]:
-        url = self._url(path_or_url)
+    def _token(self) -> str:
         try:
-            response = self._http.get(url, headers=self._headers)
+            return self._tokens.token()
+        except (OAuthError, OSError) as e:
+            raise AuthError(f"can't get an OAuth access token ({e}); run oauth-login again") from e
+
+    def _send(self, url: str, token: str) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        try:
+            return self._http.get(url, headers=headers)
         except httpx.HTTPError as e:
             raise SmartThingsError(f"GET {url} failed: {e}") from e
+
+    def _get(self, path_or_url: str) -> dict[str, Any]:
+        url = self._url(path_or_url)
+        token = self._token()
+        response = self._send(url, token)
+        if response.status_code == 401:
+            # An OAuth token may have been revoked or expired early: refresh once.
+            try:
+                retry = self._tokens.force_refresh(token)
+            except (OAuthError, OSError) as e:
+                raise AuthError(
+                    f"GET {url} returned 401 and the token refresh failed ({e}); "
+                    "run oauth-login again",
+                    401,
+                ) from e
+            if retry:
+                response = self._send(url, self._token())
 
         code = response.status_code
         if code == 429:
             raise RateLimited(f"GET {url} rate limited", retry_after=_retry_after(response))
         if code in (401, 403):
-            raise AuthError(f"GET {url} returned {code}: check SMARTTHINGS_TOKEN", code)
+            raise AuthError(f"GET {url} returned {code}: the SmartThings token was rejected", code)
         if code >= 400:
             raise SmartThingsError(f"GET {url} returned {code}: {response.text[:200]}", code)
         try:

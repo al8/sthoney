@@ -14,12 +14,21 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Config:
-    smartthings_token: str = field(repr=False)
     honeycomb_api_key: str = field(repr=False)
+    # SmartThings auth: either a fixed token (personal access token) ...
+    smartthings_token: str | None = field(default=None, repr=False)
+    # ... or OAuth: the token file written by `devtools oauth-login`.
+    smartthings_token_file: str | None = None
+    smartthings_client_id: str | None = None
+    smartthings_client_secret: str | None = field(default=None, repr=False)
     honeycomb_dataset: str = "smartthings"
     poll_interval_seconds: int = 60
     device_refresh_seconds: int = 900
     transform_config: str = "transform_config.yml"
+
+    @property
+    def uses_oauth(self) -> bool:
+        return self.smartthings_token_file is not None
 
 
 def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -38,15 +47,32 @@ def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
 
-    missing = [
-        name for name in ("SMARTTHINGS_TOKEN", "HONEYCOMB_API_KEY") if not env.get(name, "").strip()
-    ]
+    def get(name: str) -> str | None:
+        return env.get(name, "").strip() or None
+
+    token, token_file = get("SMARTTHINGS_TOKEN"), get("SMARTTHINGS_TOKEN_FILE")
+    if token and token_file:
+        raise ConfigError(
+            "set SMARTTHINGS_TOKEN (personal access token) or SMARTTHINGS_TOKEN_FILE "
+            "(OAuth), not both"
+        )
+
+    missing = []
+    if not token and not token_file:
+        missing.append("SMARTTHINGS_TOKEN or SMARTTHINGS_TOKEN_FILE")
+    if token_file:
+        missing += [n for n in ("SMARTTHINGS_CLIENT_ID", "SMARTTHINGS_CLIENT_SECRET") if not get(n)]
+    if not get("HONEYCOMB_API_KEY"):
+        missing.append("HONEYCOMB_API_KEY")
     if missing:
         raise ConfigError(f"missing required environment variable(s): {', '.join(missing)}")
 
     return Config(
-        smartthings_token=env["SMARTTHINGS_TOKEN"].strip(),
         honeycomb_api_key=env["HONEYCOMB_API_KEY"].strip(),
+        smartthings_token=token,
+        smartthings_token_file=token_file,
+        smartthings_client_id=get("SMARTTHINGS_CLIENT_ID") if token_file else None,
+        smartthings_client_secret=get("SMARTTHINGS_CLIENT_SECRET") if token_file else None,
         honeycomb_dataset=env.get("HONEYCOMB_DATASET", "").strip() or "smartthings",
         poll_interval_seconds=_positive_int(env, "POLL_INTERVAL_SECONDS", 60),
         device_refresh_seconds=_positive_int(env, "DEVICE_REFRESH_SECONDS", 900),

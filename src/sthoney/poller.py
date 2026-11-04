@@ -31,6 +31,7 @@ class CycleResult:
     skipped: int = 0  # not attempted because the cycle was cut short
     rate_limited: bool = False
     auth_failed: bool = False
+    auth_error: str = ""  # the first auth error's message, for the log
     no_devices: bool = False  # couldn't get a device list at all
     sent: SendResult = field(default_factory=SendResult)
     duration: float = 0.0
@@ -129,6 +130,7 @@ class Poller:
             self._not_before = max(self._not_before, self._clock() + pause)
         elif isinstance(error, AuthError):
             result.auth_failed = True
+            result.auth_error = result.auth_error or str(error)
 
     # -- one cycle ---------------------------------------------------------
 
@@ -194,7 +196,7 @@ class Poller:
                 events.append(Event(poll_time, data))
 
         if result.auth_failed:
-            log.error("SmartThings rejected the token (expired or revoked?)")
+            log.error("SmartThings auth failed: %s", result.auth_error)
         return events
 
     # -- loop --------------------------------------------------------------

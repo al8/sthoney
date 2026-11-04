@@ -3,6 +3,7 @@
     python -m sthoney.devtools fetch            # SmartThings -> fetch.json
     python -m sthoney.devtools transform        # fetch.json -> transform.json, transform.md
     python -m sthoney.devtools send --dry-run   # transform.json -> send.json (nothing sent)
+    python -m sthoney.devtools oauth-login      # one-time SmartThings OAuth sign-in
 
 Each stage reads the previous stage's file, so you can inspect or hand-edit
 it in between. Files are named after the stage that wrote them and go to
@@ -10,9 +11,12 @@ it in between. Files are named after the stage that wrote them and go to
 """
 
 import argparse
+import getpass
 import json
 import os
+import secrets
 import sys
+import webbrowser
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from sthoney import oauth
 from sthoney.honeycomb import Event, HoneycombSender
 from sthoney.smartthings import AuthError, RateLimited, SmartThingsClient, SmartThingsError
 from sthoney.transform import FILTERED_KEY, TransformConfig, device_to_event, has_readings
@@ -44,6 +49,32 @@ def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n")
 
 
+def _smartthings_token() -> str:
+    """A SmartThings access token from SMARTTHINGS_TOKEN or the OAuth token file.
+
+    Exactly one of SMARTTHINGS_TOKEN and SMARTTHINGS_TOKEN_FILE must be set.
+    With the token file, an access token close to expiry is refreshed (and the
+    new pair saved), which needs SMARTTHINGS_CLIENT_ID and _SECRET.
+    """
+    pat = os.environ.get("SMARTTHINGS_TOKEN", "").strip()
+    token_file = os.environ.get("SMARTTHINGS_TOKEN_FILE", "").strip()
+    if pat and token_file:
+        sys.exit("error: set SMARTTHINGS_TOKEN or SMARTTHINGS_TOKEN_FILE, not both")
+    if pat:
+        return pat
+    if not token_file:
+        sys.exit("error: set SMARTTHINGS_TOKEN, or run oauth-login to set SMARTTHINGS_TOKEN_FILE")
+    client_id = _require_env("SMARTTHINGS_CLIENT_ID")
+    client_secret = _require_env("SMARTTHINGS_CLIENT_SECRET")
+    try:
+        with httpx.Client(timeout=oauth.DEFAULT_TIMEOUT) as http:
+            return oauth.current_access_token(token_file, client_id, client_secret, http)
+    except FileNotFoundError:
+        sys.exit(f"error: {token_file} not found; run oauth-login")
+    except oauth.OAuthError as e:
+        sys.exit(f"error: {e}; if the refresh token is no longer valid, run oauth-login again")
+
+
 def _mask(secret: str) -> str:
     return f"{secret[:4]}…(masked)" if len(secret) > 4 else "(masked)"
 
@@ -52,7 +83,7 @@ def _mask(secret: str) -> str:
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
-    token = _require_env("SMARTTHINGS_TOKEN")
+    token = _smartthings_token()
     fetched_at = datetime.now(UTC)
     entries: list[dict[str, Any]] = []
 
@@ -407,6 +438,98 @@ def cmd_send(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- oauth-login ------------------------------------------------------------
+
+
+def _ask(prompt: str, env_name: str, secret: bool = False, default: str = "") -> str:
+    """Take a value from the environment, or ask for it (hidden for secrets)."""
+    value = os.environ.get(env_name, "").strip()
+    if value:
+        print(f"{env_name}: using the value from the environment", file=sys.stderr)
+        return value
+    suffix = f" [{default}]" if default else ""
+    value = (getpass.getpass if secret else input)(f"{prompt}{suffix}: ").strip()
+    if not value and not default:
+        sys.exit(f"error: {prompt.lower()} is required")
+    return value or default
+
+
+def cmd_oauth_login(args: argparse.Namespace) -> int:
+    """One-time OAuth sign-in: get tokens, save them, point .env at them.
+
+    Never prints the client secret or the tokens.
+    """
+    client_id = _ask("OAuth client ID", "SMARTTHINGS_CLIENT_ID")
+    client_secret = _ask("OAuth client secret (hidden)", "SMARTTHINGS_CLIENT_SECRET", secret=True)
+    redirect_uri = _ask(
+        "Redirect URI", "SMARTTHINGS_REDIRECT_URI", default=oauth.DEFAULT_REDIRECT_URI
+    )
+
+    state = secrets.token_urlsafe(16)
+    url = oauth.authorize_url(client_id, redirect_uri, state)
+    print(
+        "\nOpen this link, sign in to SmartThings and approve access for your location:\n"
+        f"\n  {url}\n\n"
+        f"You'll be sent to {redirect_uri} with ?code=... in the address.",
+        file=sys.stderr,
+    )
+    if not args.no_browser:
+        webbrowser.open(url)
+    pasted = input("Paste the full URL you were redirected to: ")
+
+    try:
+        code, returned_state = oauth.parse_redirect(pasted)
+    except oauth.OAuthError as e:
+        sys.exit(f"error: {e}")
+    if returned_state is None:
+        print("warning: no state in what you pasted; couldn't check it", file=sys.stderr)
+    elif not secrets.compare_digest(returned_state, state):
+        sys.exit("error: the state in the pasted URL doesn't match this sign-in; start again")
+
+    try:
+        with httpx.Client(timeout=oauth.DEFAULT_TIMEOUT) as http:
+            tokens = oauth.exchange_code(http, client_id, client_secret, code, redirect_uri)
+    except oauth.OAuthError as e:
+        sys.exit(f"error: {e}")
+    oauth.save_tokens(args.token_file, tokens)
+    print(
+        f"\nsaved tokens to {args.token_file} (mode 600); access token expires "
+        f"{tokens.expires_at:%Y-%m-%d %H:%M} UTC; scope: {tokens.scope or '(not reported)'}",
+        file=sys.stderr,
+    )
+
+    # Check the new access token can read what sthoney needs.
+    with SmartThingsClient(tokens.access_token) as st:
+        try:
+            locations = st.list_locations()
+            print(f"check: read {len(locations)} location(s)", file=sys.stderr)
+            _, rooms = st.location_and_room_names()
+            print(f"check: read {len(rooms)} room(s)", file=sys.stderr)
+            devices = st.list_devices()
+            print(f"check: read {len(devices)} device(s)", file=sys.stderr)
+        except SmartThingsError as e:
+            print(f"warning: the new token couldn't read everything: {e}", file=sys.stderr)
+
+    if args.env_file:
+        oauth.update_env_file(
+            args.env_file,
+            {
+                "SMARTTHINGS_CLIENT_ID": client_id,
+                "SMARTTHINGS_CLIENT_SECRET": client_secret,
+                "SMARTTHINGS_REDIRECT_URI": redirect_uri,
+                "SMARTTHINGS_TOKEN_FILE": str(args.token_file),
+            },
+            comment_out=("SMARTTHINGS_TOKEN",),
+        )
+        print(
+            f"updated {args.env_file}: set SMARTTHINGS_CLIENT_ID, SMARTTHINGS_CLIENT_SECRET, "
+            "SMARTTHINGS_REDIRECT_URI and SMARTTHINGS_TOKEN_FILE; commented out "
+            "SMARTTHINGS_TOKEN",
+            file=sys.stderr,
+        )
+    return 0
+
+
 # -- CLI --------------------------------------------------------------------
 
 
@@ -447,7 +570,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(func=cmd_send)
 
+    p = sub.add_parser("oauth-login", help="one-time SmartThings OAuth sign-in")
+    p.add_argument(
+        "--token-file",
+        type=Path,
+        default=Path(
+            os.environ.get("SMARTTHINGS_TOKEN_FILE", "").strip() or oauth.DEFAULT_TOKEN_FILE
+        ),
+        help="where to save the tokens (default: $SMARTTHINGS_TOKEN_FILE or "
+        f"{oauth.DEFAULT_TOKEN_FILE})",
+    )
+    p.add_argument(
+        "--env-file",
+        type=Path,
+        default=Path(".env"),
+        help="env file to update (default: .env); pass '' to leave it alone",
+    )
+    p.add_argument("--no-browser", action="store_true", help="don't open the link automatically")
+    p.set_defaults(func=cmd_oauth_login)
+
     args = parser.parse_args(argv)
+    if getattr(args, "env_file", None) == Path(""):
+        args.env_file = None
     return args.func(args)
 
 

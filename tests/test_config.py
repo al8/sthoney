@@ -30,7 +30,9 @@ def test_overrides():
 
 
 def test_missing_required_names_every_missing_variable():
-    with pytest.raises(ConfigError, match="SMARTTHINGS_TOKEN, HONEYCOMB_API_KEY"):
+    with pytest.raises(
+        ConfigError, match="SMARTTHINGS_TOKEN or SMARTTHINGS_TOKEN_FILE, HONEYCOMB_API_KEY"
+    ):
         load_config({"SMARTTHINGS_TOKEN": "  "})
 
 
@@ -44,3 +46,36 @@ def test_secrets_not_in_repr():
     text = repr(load_config(REQUIRED))
     assert "st-token" not in text
     assert "hc-key" not in text
+
+
+OAUTH = {
+    "SMARTTHINGS_TOKEN_FILE": ".smartthings_oauth.json",
+    "SMARTTHINGS_CLIENT_ID": "cid",
+    "SMARTTHINGS_CLIENT_SECRET": "csecret",
+    "HONEYCOMB_API_KEY": "hc-key",
+}
+
+
+def test_oauth_config():
+    config = load_config(OAUTH)
+    assert config.uses_oauth
+    assert config.smartthings_token is None
+    assert config.smartthings_token_file == ".smartthings_oauth.json"
+    assert (config.smartthings_client_id, config.smartthings_client_secret) == ("cid", "csecret")
+    assert "csecret" not in repr(config)
+
+
+def test_token_config_ignores_client_settings():
+    config = load_config({**REQUIRED, "SMARTTHINGS_CLIENT_ID": "cid"})
+    assert not config.uses_oauth
+    assert config.smartthings_client_id is None
+
+
+def test_oauth_needs_client_id_and_secret():
+    with pytest.raises(ConfigError, match="SMARTTHINGS_CLIENT_ID, SMARTTHINGS_CLIENT_SECRET"):
+        load_config({"SMARTTHINGS_TOKEN_FILE": "t.json", "HONEYCOMB_API_KEY": "k"})
+
+
+def test_token_and_token_file_are_exclusive():
+    with pytest.raises(ConfigError, match="not both"):
+        load_config({**OAUTH, "SMARTTHINGS_TOKEN": "pat"})

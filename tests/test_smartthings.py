@@ -103,3 +103,82 @@ def test_location_and_room_names(client):
     locations, rooms = client.location_and_room_names()
     assert locations == {"L1": "Home", "L2": "L2"}
     assert rooms == {"R1": "Kitchen"}
+
+
+class FakeProvider:
+    """Hands out tokens in order; force_refresh moves to the next one."""
+
+    def __init__(self, tokens, can_refresh=True, refresh_error=None):
+        self.tokens = list(tokens)
+        self.can_refresh = can_refresh
+        self.refresh_error = refresh_error
+        self.refreshed_for: list[str] = []
+
+    def token(self):
+        return self.tokens[0]
+
+    def force_refresh(self, rejected):
+        self.refreshed_for.append(rejected)
+        if self.refresh_error:
+            raise self.refresh_error
+        if self.can_refresh:
+            self.tokens.pop(0)
+        return self.can_refresh
+
+
+@respx.mock
+def test_401_refreshes_once_and_retries():
+    route = respx.get(f"{BASE}/devices/d1/status")
+    route.side_effect = [httpx.Response(401), httpx.Response(200, json={"components": {}})]
+    provider = FakeProvider(["old", "new"])
+    with SmartThingsClient(provider) as client:
+        assert client.get_status("d1") == {"components": {}}
+    assert provider.refreshed_for == ["old"]
+    assert [c.request.headers["Authorization"] for c in route.calls] == [
+        "Bearer old",
+        "Bearer new",
+    ]
+
+
+@respx.mock
+def test_401_after_refresh_is_auth_error():
+    route = respx.get(f"{BASE}/devices/d1/status").respond(401)
+    with SmartThingsClient(FakeProvider(["old", "new"])) as client, pytest.raises(AuthError):
+        client.get_status("d1")
+    assert route.call_count == 2  # one retry only
+
+
+@respx.mock
+def test_static_token_401_is_not_retried():
+    route = respx.get(f"{BASE}/devices/d1/status").respond(401)
+    with SmartThingsClient("pat") as client, pytest.raises(AuthError):
+        client.get_status("d1")
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_failed_refresh_says_run_oauth_login():
+    from sthoney.oauth import OAuthError
+
+    respx.get(f"{BASE}/devices/d1/status").respond(401)
+    provider = FakeProvider(["old"], refresh_error=OAuthError("invalid_grant"))
+    with SmartThingsClient(provider) as client, pytest.raises(AuthError, match="oauth-login"):
+        client.get_status("d1")
+
+
+@respx.mock
+def test_403_is_not_retried_even_with_oauth():
+    route = respx.get(f"{BASE}/devices/d1/status").respond(403)
+    provider = FakeProvider(["tok", "other"])
+    with SmartThingsClient(provider) as client, pytest.raises(AuthError):
+        client.get_status("d1")
+    assert route.call_count == 1
+    assert provider.refreshed_for == []
+
+
+def test_unusable_token_file_is_auth_error(tmp_path):
+    from sthoney.oauth import OAuthTokenProvider
+
+    provider = OAuthTokenProvider(tmp_path / "missing.json", "cid", "sec")
+    with SmartThingsClient(provider) as client, pytest.raises(AuthError, match="oauth-login"):
+        client.get_status("d1")

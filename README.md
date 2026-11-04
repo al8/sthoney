@@ -96,17 +96,147 @@ Set through environment variables:
 
 | Variable                  | Purpose                                        | Default    |
 | ------------------------- | ---------------------------------------------- | ---------- |
-| `SMARTTHINGS_TOKEN`       | SmartThings access token                       | (required) |
+| `SMARTTHINGS_TOKEN`       | SmartThings personal access token              | one of this or OAuth |
+| `SMARTTHINGS_TOKEN_FILE`  | OAuth token file written by `oauth-login`      | one of this or a token |
+| `SMARTTHINGS_CLIENT_ID`   | OAuth client ID (with `SMARTTHINGS_TOKEN_FILE`) | |
+| `SMARTTHINGS_CLIENT_SECRET` | OAuth client secret (with `SMARTTHINGS_TOKEN_FILE`) | |
 | `HONEYCOMB_API_KEY`       | Honeycomb ingest key                           | (required) |
 | `HONEYCOMB_DATASET`       | Target dataset                                 | `smartthings` |
 | `POLL_INTERVAL_SECONDS`   | Time between polls                             | `60`       |
 | `DEVICE_REFRESH_SECONDS`  | How often to re-read the device and room lists | `900`      |
 | `TRANSFORM_CONFIG`        | Path to the transform config (what to send)    | `transform_config.yml` |
 
-**SmartThings auth:** a personal access token from
-<https://account.smartthings.com/tokens> is the quickest way to start. Newer
-personal access tokens expire after 24 hours, though, so a long-running deployment
-will need an OAuth app (created with the SmartThings CLI) that refreshes its token.
+## SmartThings authentication
+
+sthoney can authenticate in two ways. Use a personal access token for
+development and OAuth for a long-running deployment.
+
+Set **either** `SMARTTHINGS_TOKEN` (personal access token) **or**
+`SMARTTHINGS_TOKEN_FILE` with `SMARTTHINGS_CLIENT_ID` and
+`SMARTTHINGS_CLIENT_SECRET` (OAuth). Setting both is an error.
+
+### Personal access token (development)
+
+Create a token at <https://account.smartthings.com/tokens> with read access to
+devices and locations, and set it as `SMARTTHINGS_TOKEN`.
+
+Personal access tokens created since 30 December 2024 are only valid for
+**24 hours**
+([SmartThings docs](https://developer.smartthings.com/docs/getting-started/authorization-and-permissions)).
+That's fine for a development session but not for a service that runs
+unattended: sthoney logs `auth_failed` once the token expires. (Tokens created
+before that date may last up to 50 years.)
+
+### OAuth (for deployments)
+
+SmartThings' newer documentation describes a paid "API Access App" for
+OAuth, but registration for it is
+[not yet available](https://developer.smartthings.com/docs/service-integrations/get-started).
+The route that works for an individual account is an **OAuth-In app**
+created with the [SmartThings CLI](https://github.com/SmartThingsCommunity/smartthings-cli).
+SmartThings staff confirmed this in June 2026 as the way to avoid creating
+tokens by hand
+([community thread](https://community.smartthings.com/t/403-forbidden-when-using-oauth-authorize-endpoint-for-api-only-smartapp/309689)).
+
+**How the tokens behave:**
+
+- The access token lasts 24 hours.
+- The refresh token is **single-use**: each refresh returns a new access
+  token *and* a new refresh token, and the old refresh token stops working
+  ([token management](https://developer.smartthings.com/docs/service-integrations/token-management)).
+  sthoney therefore has to save both new tokens after every refresh.
+- An unused refresh token expires after about 29–30 days. Refreshing daily
+  keeps it alive.
+- Each machine needs its own authorization. If two machines shared one
+  refresh token, every refresh on one would break the other. Use a personal
+  access token for development and OAuth only on the deployed machine.
+
+**Create the OAuth-In app (one time):**
+
+1. Install the SmartThings CLI. See its
+   [README](https://github.com/SmartThingsCommunity/smartthings-cli) for the
+   install options.
+2. Run `smartthings apps:create` and answer the prompts:
+   - App type: **OAuth-In App** (it's created as `API_ONLY`).
+   - Display name and description: anything, e.g. `sthoney`.
+   - Target URL: leave blank.
+   - Scopes: `r:devices:*` and `r:locations:*`. sthoney only reads.
+   - Redirect URI: an **HTTPS** address, for example
+     `https://httpbin.org/get` (see the note below). Don't use
+     `http://localhost`: a 2026 report of `403 Forbidden` involved a localhost
+     redirect.
+3. Copy the **OAuth Client Id** and **OAuth Client Secret** it prints into a
+   password manager. The CLI only shows them once. Don't commit them or paste
+   them into chats or logs.
+
+**Check that authorization works:**
+
+Open this link in a browser while signed in to SmartThings, with your client
+ID and redirect URI filled in:
+
+```
+https://api.smartthings.com/oauth/authorize?client_id=<CLIENT_ID>&response_type=code&redirect_uri=https://httpbin.org/get&scope=r:devices:*%20r:locations:*
+```
+
+Approve access for your location. You should end up at the redirect URI with
+`?code=…` in the address. That confirms the app works. You don't need to do
+anything with this code: it's single-use and expires quickly, and the
+`oauth-login` setup command will run this step again when OAuth support is
+added. If you get `403 Forbidden` instead, check that the redirect URI exactly
+matches the one you registered and that it's HTTPS.
+
+**Get tokens (one time per machine):** run this in your own terminal, not
+through a tool that records output:
+
+```sh
+uv run --env-file .env python -m sthoney.devtools oauth-login
+```
+
+It asks for the client ID, the client secret (hidden as you type) and the
+redirect URI (default `https://httpbin.org/get`), unless they're already set as
+`SMARTTHINGS_CLIENT_ID`, `SMARTTHINGS_CLIENT_SECRET` and
+`SMARTTHINGS_REDIRECT_URI`. It then:
+
+1. opens the authorize link (add `--no-browser` to just print it)
+2. asks you to paste the full URL you were redirected to, and checks the
+   `state` value in it matches
+3. exchanges the code for tokens and saves them to `.smartthings_oauth.json`
+   (mode 600, git-ignored); `--token-file` changes the path
+4. checks the new token can read your locations, rooms and devices
+5. updates `.env`: sets `SMARTTHINGS_CLIENT_ID`, `SMARTTHINGS_CLIENT_SECRET`,
+   `SMARTTHINGS_REDIRECT_URI` and `SMARTTHINGS_TOKEN_FILE`, and comments out
+   `SMARTTHINGS_TOKEN`. Pass `--env-file ''` to leave `.env` alone.
+
+It never prints the client secret or the tokens. The tokens live in their own
+file, not `.env`, because the refresh token changes on every refresh and
+sthoney has to rewrite it.
+
+**At run time,** sthoney reads the access token from the token file before
+each request. When the token has less than an hour left, it refreshes it and
+saves the new pair straight away; only one thread refreshes at a time. If
+SmartThings answers 401 anyway, it refreshes once and retries. If a refresh
+fails (for example, the refresh token was already used or is over ~30 days
+old), the cycle reports `auth_failed` with "run oauth-login again". At startup
+it checks the token file can be loaded, and exits if it can't.
+
+Don't point two long-running sthoney processes at the same token file: each
+refresh invalidates the other's refresh token. A one-off `devtools fetch`
+alongside the poller is fine, because both re-read the file before using it.
+
+**About the httpbin.org redirect:** the community guides use
+`https://httpbin.org/get` because it simply shows the URL it was called with,
+so you can copy the code out of it. The one-time code does pass through
+httpbin's servers, but on its own it's useless: it expires quickly, works only
+once, and can't be exchanged without your client secret. If you'd rather avoid
+it, register an HTTPS address of your own, such as an
+[ngrok](https://ngrok.com/) tunnel.
+
+Endpoints, for reference: authorization at
+`https://api.smartthings.com/oauth/authorize` and token exchange and refresh at
+`https://api.smartthings.com/oauth/token`, with HTTP Basic auth using the
+client ID and secret. These are the paths SmartThings staff and the
+[community walkthrough](https://community.smartthings.com/t/smartthings-api-help/294403)
+use. The newer docs show the same paths under `/v1/`.
 
 ## Error handling
 

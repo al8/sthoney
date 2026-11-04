@@ -221,3 +221,6 @@ __marimo__/
 
 # sthoney devtools output (contains device names and IDs)
 snapshots/
+
+# SmartThings OAuth tokens (rewritten on every refresh)
+.smartthings_oauth.json
