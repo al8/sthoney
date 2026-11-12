@@ -4,7 +4,9 @@ Synchronous on purpose: the poller runs status calls in a small thread pool,
 and httpx.Client is safe to share between threads.
 """
 
-from collections.abc import Iterator
+import logging
+import time
+from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
 import httpx
@@ -13,6 +15,13 @@ from sthoney.config import SMARTTHINGS_API_URL
 from sthoney.oauth import OAuthError
 
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+# A dropped connection, TLS cut-off or failed DNS lookup is retried once after
+# this delay. Every call here is a read-only GET, so repeating it is safe.
+# Timeouts aren't retried, so a slow cycle can't double in length.
+RETRY_DELAY = 0.5
+RETRYABLE_ERRORS = (httpx.NetworkError, httpx.RemoteProtocolError)
+
+log = logging.getLogger(__name__)
 
 
 class SmartThingsError(Exception):
@@ -72,10 +81,14 @@ class SmartThingsClient:
         token: str | TokenProvider,
         base_url: str = SMARTTHINGS_API_URL,
         http: httpx.Client | None = None,
+        retry_delay: float = RETRY_DELAY,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self._base_url = base_url.rstrip("/")
         self._http = http or httpx.Client(timeout=DEFAULT_TIMEOUT)
         self._tokens: TokenProvider = StaticToken(token) if isinstance(token, str) else token
+        self._retry_delay = retry_delay
+        self._sleep = sleep
 
     def close(self) -> None:
         self._http.close()
@@ -101,8 +114,15 @@ class SmartThingsClient:
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
         try:
             return self._http.get(url, headers=headers)
+        except RETRYABLE_ERRORS as e:
+            log.debug("GET %s failed (%s); retrying once", url, e)
+            self._sleep(self._retry_delay)
         except httpx.HTTPError as e:
             raise SmartThingsError(f"GET {url} failed: {e}") from e
+        try:
+            return self._http.get(url, headers=headers)
+        except httpx.HTTPError as e:
+            raise SmartThingsError(f"GET {url} failed after a retry: {e}") from e
 
     def _get(self, path_or_url: str) -> dict[str, Any]:
         url = self._url(path_or_url)

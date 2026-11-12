@@ -242,8 +242,11 @@ use. The newer docs show the same paths under `/v1/`.
 
 - SmartThings rate limits (HTTP 429): back off and skip the rest of that cycle
   rather than piling up requests.
-- A failed device status call drops that device for that cycle; the others still
-  get sent.
+- A dropped connection, TLS cut-off or failed DNS lookup on a SmartThings call
+  is retried once after half a second (all calls are read-only). Timeouts aren't
+  retried.
+- A device status call that still fails drops that device for that cycle; the
+  others still get sent.
 - A failed Honeycomb send is retried a few times with backoff, then dropped and
   logged. sthoney doesn't buffer to disk.
 

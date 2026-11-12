@@ -182,3 +182,68 @@ def test_unusable_token_file_is_auth_error(tmp_path):
     provider = OAuthTokenProvider(tmp_path / "missing.json", "cid", "sec")
     with SmartThingsClient(provider) as client, pytest.raises(AuthError, match="oauth-login"):
         client.get_status("d1")
+
+
+# -- retry on dropped connections ---------------------------------------------
+
+
+@pytest.fixture
+def sleeps():
+    return []
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ConnectError("[SSL: UNEXPECTED_EOF_WHILE_READING]"),
+        httpx.ConnectError("[Errno 8] nodename nor servname provided"),
+        httpx.ReadError("connection reset"),
+        httpx.RemoteProtocolError("server disconnected"),
+    ],
+)
+def test_dropped_connection_is_retried_once(sleeps, error):
+    route = respx.get(f"{BASE}/devices/d1/status")
+    route.side_effect = [error, httpx.Response(200, json={"components": {}})]
+    with SmartThingsClient("tok", sleep=sleeps.append) as client:
+        assert client.get_status("d1") == {"components": {}}
+    assert route.call_count == 2
+    assert sleeps == [0.5]
+
+
+@respx.mock
+def test_two_dropped_connections_still_fail(sleeps):
+    route = respx.get(f"{BASE}/devices/d1/status")
+    route.side_effect = [httpx.ConnectError("down"), httpx.ConnectError("still down")]
+    with (
+        SmartThingsClient("tok", sleep=sleeps.append) as client,
+        pytest.raises(SmartThingsError, match="after a retry: still down"),
+    ):
+        client.get_status("d1")
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_timeouts_are_not_retried(sleeps):
+    route = respx.get(f"{BASE}/devices/d1/status").mock(side_effect=httpx.ReadTimeout("slow"))
+    with (
+        SmartThingsClient("tok", sleep=sleeps.append) as client,
+        pytest.raises(SmartThingsError, match="slow"),
+    ):
+        client.get_status("d1")
+    assert route.call_count == 1
+    assert sleeps == []
+
+
+@respx.mock
+def test_retry_then_401_still_refreshes_token(sleeps):
+    route = respx.get(f"{BASE}/devices/d1/status")
+    route.side_effect = [
+        httpx.ConnectError("blip"),
+        httpx.Response(401),
+        httpx.Response(200, json={"components": {}}),
+    ]
+    provider = FakeProvider(["old", "new"])
+    with SmartThingsClient(provider, sleep=sleeps.append) as client:
+        assert client.get_status("d1") == {"components": {}}
+    assert provider.refreshed_for == ["old"]
