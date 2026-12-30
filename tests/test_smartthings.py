@@ -44,6 +44,42 @@ def test_pagination_stops_on_repeated_link(client):
 
 
 @respx.mock
+def test_list_devices_with_status_uses_one_request(client):
+    reading = {"value": 21.5, "unit": "C", "timestamp": "2026-11-03T18:35:04.289Z"}
+    device = {
+        "deviceId": "a",
+        "components": [
+            {
+                "id": "main",
+                "capabilities": [
+                    {
+                        "id": "temperatureMeasurement",
+                        "version": 1,
+                        "status": {"temperature": reading},
+                    },
+                    {"id": "refresh", "version": 1},
+                ],
+            }
+        ],
+    }
+    route = respx.get(f"{BASE}/devices", params={"includeStatus": "true"}).respond(
+        json={"items": [device, {"deviceId": "b"}]}
+    )
+    assert client.list_devices_with_status() == [
+        (
+            device,
+            {
+                "components": {
+                    "main": {"temperatureMeasurement": {"temperature": reading}, "refresh": {}}
+                }
+            },
+        ),
+        ({"deviceId": "b"}, {"components": {}}),
+    ]
+    assert route.call_count == 1
+
+
+@respx.mock
 def test_get_status(client):
     respx.get(f"{BASE}/devices/d1/status").respond(json={"components": {"main": {}}})
     assert client.get_status("d1") == {"components": {"main": {}}}

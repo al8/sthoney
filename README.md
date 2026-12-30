@@ -1,5 +1,20 @@
 # sthoney
 
+> [!IMPORTANT]
+> **sthoney needs a paid SmartThings Developer Plan.** SmartThings ended free API
+> access in late 2026
+> ([announcement](https://community.smartthings.com/t/changes-to-the-smartthings-integration-for-home-assistant-what-s-happening-and-what-you-need-to-do/311942),
+> [plan details](https://blog.smartthings.com/smartthings-updates/smartthings-api-additional-details-for-developers-and-business-partners/)).
+>
+> - **Cost:** [$4.99 a month](https://developer.smartthings.com/smartthingsapi) in
+>   the US as of December 2026, and only available in some countries.
+> - **Limit:** 100,000 API calls a month per account. sthoney's default settings are
+>   designed to stay under it; see [API call budget](#api-call-budget).
+> - **Without a plan:** since December 15, 2026, SmartThings may limit, pause or
+>   discontinue API access.
+> - **Usage:** track your calls in the
+>   [Developer Center](https://developer.smartthings.com/console/dashboard).
+
 SmartThings to Honeycomb. A small Python service that reads device state from
 SmartThings and sends it to [Honeycomb](https://www.honeycomb.io/) as events, so
 you can query, graph and alert on your home's sensors (temperature, power, contact,
@@ -20,9 +35,10 @@ motion, battery and so on).
 
 sthoney runs as one long-lived process (or a cron job). Each cycle has three steps:
 
-1. **Read from SmartThings.** List devices (`GET /v1/devices`), then fetch each
-   device's current state (`GET /v1/devices/{deviceId}/status`). The device list is
-   cached and refreshed less often than the status calls.
+1. **Read from SmartThings.** Fetch every device with its current state in one
+   request (`GET /v1/devices?includeStatus=true`; more only if SmartThings splits
+   the list into pages). Location and room names are cached and refreshed less
+   often.
 2. **Transform.** Flatten each device's nested `component → capability → attribute`
    status into one wide event (see [Event shape](#event-shape)).
 3. **Send to Honeycomb.** Post the events in batches to the Honeycomb Events API
@@ -37,6 +53,16 @@ beyond credentials. The cost is resolution: changes between polls are missed, wh
 matters for fast events like motion or button presses. A webhook or subscription
 receiver could be added later as a second input that feeds the same transform and
 send steps.
+
+### API call budget
+
+SmartThings' Developer Plan allows 100,000 API calls a month per account, shared
+with anything else that uses the account's API access. With the default settings,
+one location and a device list that fits on one page, sthoney makes about 46,000
+requests in a 31-day month: one per minute, plus two per hour for location and
+room names. SmartThings doesn't say how it counts a bulk request, so check your
+usage in the [Developer Center](https://developer.smartthings.com/console/dashboard).
+If the list takes two pages, set `POLL_INTERVAL_SECONDS=120`.
 
 ### Event shape
 
@@ -73,8 +99,8 @@ max_age_days: 5        # per-device staleness cutoff
   `.timestamp` fields. Each entry applies to every component. The defaults keep
   readings such as power, temperature, switches and sensors, and leave out
   bookkeeping such as `firmwareUpdate`, `ocf` metadata and fixed settings.
-- **`skip_categories`**: every device in these categories is dropped, and
-  skipped devices aren't polled at all.
+- **`skip_categories`**: every device in these categories is dropped before
+  sending.
 - **`max_age_days`**: stops dead devices from reporting their last values
   forever. If none of a device's allowed readings has a SmartThings timestamp
   within this many days of the poll, all of them are held back. A device with
@@ -103,7 +129,7 @@ Set through environment variables:
 | `HONEYCOMB_API_KEY`       | Honeycomb ingest key                           | (required) |
 | `HONEYCOMB_DATASET`       | Target dataset                                 | `smartthings` |
 | `POLL_INTERVAL_SECONDS`   | Time between polls                             | `60`       |
-| `DEVICE_REFRESH_SECONDS`  | How often to re-read the device and room lists | `900`      |
+| `DEVICE_REFRESH_SECONDS`  | How often to re-read location and room names   | `3600`     |
 | `TRANSFORM_CONFIG`        | Path to the transform config (what to send)    | `transform_config.yml` |
 
 ## SmartThings authentication
@@ -240,13 +266,15 @@ use. The newer docs show the same paths under `/v1/`.
 
 ## Error handling
 
-- SmartThings rate limits (HTTP 429): back off and skip the rest of that cycle
-  rather than piling up requests.
+- SmartThings rate limits (HTTP 429): skip that cycle and back off before the
+  next one.
 - A dropped connection, TLS cut-off or failed DNS lookup on a SmartThings call
   is retried once after half a second (all calls are read-only). Timeouts aren't
   retried.
-- A device status call that still fails drops that device for that cycle; the
-  others still get sent.
+- If the device request still fails, nothing is sent for that cycle and the next
+  cycle tries again.
+- If only the location and room names can't be read, events are still sent with
+  the last known names (or none).
 - A failed Honeycomb send is retried a few times with backoff, then dropped and
   logged. sthoney doesn't buffer to disk.
 
@@ -360,7 +388,7 @@ uv run python -m sthoney             # keep polling until Ctrl-C
 ```
 
 `--once` exits with status 1 if nothing got through (bad token, no device list,
-rate limited, or every device failed), so it also works from cron.
+or rate limited), so it also works from cron.
 
 ### Testing each stage separately
 

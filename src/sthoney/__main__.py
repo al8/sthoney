@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stdout,
     )
-    # httpx logs every request at INFO; that's too noisy at one call per device.
+    # httpx logs every request at INFO; that's too noisy at one call per poll.
     logging.getLogger("httpx").setLevel(logging.DEBUG if args.verbose else logging.WARNING)
 
     try:

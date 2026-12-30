@@ -57,7 +57,7 @@ allow:
   # - samsungim.hueSyncMode.mode              # vendor-specific mode
 
 # Device categories to skip entirely (the section names in transform.md).
-# Skipped devices aren't polled or sent.
+# Skipped devices are never sent.
 skip_categories:
   - Hub
   - PresenceSensor

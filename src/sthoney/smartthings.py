@@ -1,7 +1,6 @@
 """Minimal SmartThings REST client: devices, status, locations and rooms.
 
-Synchronous on purpose: the poller runs status calls in a small thread pool,
-and httpx.Client is safe to share between threads.
+Synchronous on purpose: a poll cycle is a single bulk request.
 """
 
 import logging
@@ -73,6 +72,19 @@ def _retry_after(response: httpx.Response) -> float | None:
         return max(0.0, float(raw)) if raw is not None else None
     except ValueError:
         return None  # HTTP-date form; not worth parsing, caller uses its own backoff
+
+
+def _embedded_status(device: dict[str, Any]) -> dict[str, Any]:
+    """The status inside a bulk device record, in the shape get_status returns."""
+    return {
+        "components": {
+            component["id"]: {
+                capability["id"]: capability.get("status") or {}
+                for capability in component.get("capabilities") or []
+            }
+            for component in device.get("components") or []
+        }
+    }
 
 
 class SmartThingsClient:
@@ -165,6 +177,10 @@ class SmartThingsClient:
 
     def list_devices(self) -> list[dict[str, Any]]:
         return list(self._paginate("devices"))
+
+    def list_devices_with_status(self) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Every device with its status, in one request per page of devices."""
+        return [(d, _embedded_status(d)) for d in self._paginate("devices?includeStatus=true")]
 
     def get_status(self, device_id: str) -> dict[str, Any]:
         return self._get(f"devices/{device_id}/status")
