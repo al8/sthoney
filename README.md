@@ -20,6 +20,10 @@ SmartThings and sends it to [Honeycomb](https://www.honeycomb.io/) as events, so
 you can query, graph and alert on your home's sensors (temperature, power, contact,
 motion, battery and so on).
 
+![Honeycomb board with a line chart of average temperature over time, one line per sensor](docs/honeycomb-board.png)
+
+*SmartThings temperature readings on a Honeycomb board.*
+
 > **Status:** early. The poller runs locally and in Docker; see
 > [Deploying on Windows](#deploying-on-windows-docker).
 
